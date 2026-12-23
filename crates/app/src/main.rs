@@ -3,7 +3,9 @@
 #[cfg(feature = "drive")]
 mod drive;
 mod md_view;
+mod menu;
 mod render;
+mod tabbar;
 mod text_box;
 mod window;
 
@@ -13,7 +15,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate};
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
@@ -51,6 +53,29 @@ define_class!(
         }
     }
 
+    /// Menu commands.
+    impl AppDelegate {
+        #[unsafe(method(closeTab:))]
+        fn close_tab(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::close_tab);
+        }
+
+        #[unsafe(method(reopenTab:))]
+        fn reopen_tab(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::reopen_tab);
+        }
+
+        #[unsafe(method(nextTab:))]
+        fn next_tab(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.step_tab(1));
+        }
+
+        #[unsafe(method(previousTab:))]
+        fn previous_tab(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.step_tab(-1));
+        }
+    }
+
     #[cfg(feature = "drive")]
     impl AppDelegate {
         #[unsafe(method(driveTick:))]
@@ -76,21 +101,30 @@ impl AppDelegate {
 
     fn launch(&self) {
         let mtm = self.mtm();
+        menu::install(mtm);
         let window = Window::new(mtm);
         self.ivars().windows.borrow_mut().push(window.clone());
         if let Some(path) = std::env::args_os().nth(1) {
-            window.open(&PathBuf::from(path));
+            window.open(&PathBuf::from(path), false);
         }
         window.show();
+        // Test runs stay in the background so they do not steal the keyboard.
+        #[cfg(not(feature = "drive"))]
         NSApplication::sharedApplication(mtm).activate();
         #[cfg(feature = "drive")]
         drive::start(self);
     }
 
     /// The window that commands go to.
-    #[cfg_attr(not(feature = "drive"), expect(dead_code))]
     fn front(&self) -> Option<Rc<Window>> {
-        self.ivars().windows.borrow().last().cloned()
+        let windows = self.ivars().windows.borrow();
+        windows.iter().find(|w| w.is_key()).or(windows.last()).cloned()
+    }
+
+    fn with_front(&self, action: impl FnOnce(&Window)) {
+        if let Some(window) = self.front() {
+            action(&window);
+        }
     }
 }
 

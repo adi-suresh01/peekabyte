@@ -4,6 +4,7 @@
 //! macOS lays them out and draws them, and the text stays selectable.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use mdview_core::doc::{Align, Block, BlockKind, Cell, Document, ListItem, Span, Style};
 use mdview_core::theme::{DARK_MODERN, Rgba};
@@ -39,9 +40,13 @@ pub struct RenderOptions {
 
 pub struct Rendered {
     pub text: Retained<NSMutableAttributedString>,
-    /// Where each top-level block landed in `text`.
-    #[expect(dead_code, reason = "used by scroll anchors")]
-    pub blocks: Vec<NSRange>,
+    pub blocks: Vec<BlockPlace>,
+}
+
+/// Ties a top-level block in the text view to its markdown source.
+pub struct BlockPlace {
+    pub text: NSRange,
+    pub src: Range<usize>,
 }
 
 pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
@@ -52,9 +57,9 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
         fonts: HashMap::new(),
         colors: HashMap::new(),
     };
-    let mut ranges = Vec::with_capacity(doc.blocks.len());
-    r.blocks(&doc.blocks, &Place::default(), Some(&mut ranges));
-    Rendered { text: r.out, blocks: ranges }
+    let mut places = Vec::with_capacity(doc.blocks.len());
+    r.blocks(&doc.blocks, &Place::default(), Some(&mut places));
+    Rendered { text: r.out, blocks: places }
 }
 
 pub fn color(c: Rgba) -> Retained<NSColor> {
@@ -103,15 +108,15 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn blocks(&mut self, blocks: &[Block], place: &Place, mut ranges: Option<&mut Vec<NSRange>>) {
+    fn blocks(&mut self, blocks: &[Block], place: &Place, mut places: Option<&mut Vec<BlockPlace>>) {
         for (i, block) in blocks.iter().enumerate() {
             let start = self.len;
             let next = blocks.get(i + 1);
             let gap = next.map_or(place.gap, |n| place.gap_below(&block.kind).max(gap_above(&n.kind)));
             let marker = if i == 0 { place.marker.clone() } else { None };
             self.block(block, &Place { gap, marker, ..place.clone() });
-            if let Some(ranges) = ranges.as_deref_mut() {
-                ranges.push(NSRange::new(start, self.len - start));
+            if let Some(places) = places.as_deref_mut() {
+                places.push(BlockPlace { text: NSRange::new(start, self.len - start), src: block.src.clone() });
             }
         }
     }

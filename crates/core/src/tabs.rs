@@ -119,6 +119,11 @@ impl Tabs {
         self.list.get_mut(i)
     }
 
+    pub fn get_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        let i = self.index(id)?;
+        self.list.get_mut(i)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Tab> {
         self.list.iter()
     }

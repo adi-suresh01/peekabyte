@@ -1,30 +1,35 @@
 //! One window: sidebar on the left, content on the right.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mdview_core::markdown;
+use mdview_core::tabs::{Tab, TabId, Tabs};
 use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSBackingStoreType, NSBorderType, NSBox,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSBox,
     NSBoxType, NSColor, NSSplitView, NSSplitViewDividerStyle, NSTitlePosition, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::md_view::MdView;
 use crate::render::{RenderOptions, color, render};
+use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 
 const SIDEBAR_WIDTH: f64 = 260.0;
 
 pub struct Window {
     ns: Retained<NSWindow>,
     split: Retained<NSSplitView>,
+    bar: Retained<TabBar>,
     md: MdView,
-    path: RefCell<Option<PathBuf>>,
+    tabs: RefCell<Tabs>,
+    /// The tab whose content is in the view.
+    shown: Cell<Option<TabId>>,
     open_time: Cell<Duration>,
 }
 
@@ -56,28 +61,130 @@ impl Window {
         split.setVertical(true);
         split.setDividerStyle(NSSplitViewDividerStyle::Thin);
         let sidebar = filled_box(mtm, rect(SIDEBAR_WIDTH, 800.0), &color(DARK_MODERN.sidebar_bg));
-        let md = MdView::new(mtm, rect(1200.0 - SIDEBAR_WIDTH - 1.0, 800.0));
+        let content_width = 1200.0 - SIDEBAR_WIDTH - 1.0;
+        let content = NSView::initWithFrame(NSView::alloc(mtm), rect(content_width, 800.0));
+        let bar_frame = NSRect::new(NSPoint::new(0.0, 800.0 - tabbar::HEIGHT), NSSize::new(content_width, tabbar::HEIGHT));
+        let bar = TabBar::new(mtm, bar_frame);
+        bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin);
+        let md = MdView::new(mtm, rect(content_width, 800.0 - tabbar::HEIGHT));
+        md.view().setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        content.addSubview(md.view());
+        content.addSubview(&bar);
         split.addSubview(&sidebar);
-        split.addSubview(md.view());
+        split.addSubview(&content);
         ns.setContentView(Some(&split));
         split.setPosition_ofDividerAtIndex(SIDEBAR_WIDTH, 0);
 
-        Rc::new(Self { ns, split, md, path: RefCell::default(), open_time: Cell::default() })
+        let window = Rc::new(Self {
+            ns,
+            split,
+            bar,
+            md,
+            tabs: RefCell::default(),
+            shown: Cell::default(),
+            open_time: Cell::default(),
+        });
+        let weak = Rc::downgrade(&window);
+        window.bar.on_event(move |event| {
+            let Some(window) = weak.upgrade() else { return };
+            match event {
+                TabEvent::Activate(id) => window.tabs.borrow_mut().activate(id),
+                TabEvent::Keep(id) => window.tabs.borrow_mut().keep(id),
+                TabEvent::Close(id) => return window.close(id),
+            }
+            window.refresh();
+        });
+        window
     }
 
     pub fn show(&self) {
         self.ns.makeKeyAndOrderFront(None);
     }
 
-    pub fn open(&self, path: &Path) {
+    pub fn is_key(&self) -> bool {
+        self.ns.isKeyWindow()
+    }
+
+    pub fn open(&self, path: &Path, temporary: bool) {
         let started = Instant::now();
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let source = String::from_utf8_lossy(&bytes);
-        let doc = markdown::parse(&source);
-        self.md.show(render(&doc, &RenderOptions { zoom: 1.0 }));
+        self.tabs.borrow_mut().open(path, temporary);
+        self.refresh();
         self.ns.displayIfNeeded();
-        *self.path.borrow_mut() = Some(path.to_owned());
         self.open_time.set(started.elapsed());
+    }
+
+    pub fn close_tab(&self) {
+        let active = self.tabs.borrow().active().map(|t| t.id);
+        match active {
+            Some(id) => self.close(id),
+            None => self.ns.performClose(None),
+        }
+    }
+
+    fn close(&self, id: TabId) {
+        self.remember_place();
+        self.tabs.borrow_mut().close(id);
+        self.refresh();
+    }
+
+    pub fn reopen_tab(&self) {
+        self.tabs.borrow_mut().reopen_closed();
+        self.refresh();
+    }
+
+    pub fn step_tab(&self, by: isize) {
+        self.tabs.borrow_mut().step(by);
+        self.refresh();
+    }
+
+    /// Notes how far the shown tab is scrolled, before its content goes away.
+    fn remember_place(&self) {
+        let mut tabs = self.tabs.borrow_mut();
+        if let Some(tab) = self.shown.get().and_then(|id| tabs.get_mut(id)) {
+            tab.anchor = self.md.anchor();
+        }
+    }
+
+    /// Makes the view and the tab strip match `tabs`.
+    fn refresh(&self) {
+        let active = self.tabs.borrow().active().map(|t| (t.id, t.path.clone()));
+        if active.as_ref().map(|a| a.0) != self.shown.get() {
+            self.remember_place();
+            // The old content goes first, so two documents are never held at once.
+            self.md.clear();
+            self.shown.set(active.as_ref().map(|a| a.0));
+            if let Some((_, path)) = &active {
+                self.load(path);
+            }
+        }
+        let tabs = self.tabs.borrow();
+        let label = |t: &Tab| {
+            let (name, hint) = tabs.label(t);
+            TabLabel { id: t.id, name, hint, temporary: t.temporary, active: Some(t.id) == self.shown.get() }
+        };
+        self.bar.set_labels(tabs.iter().map(label).collect());
+    }
+
+    fn load(&self, path: &Path) {
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let doc = markdown::parse(&String::from_utf8_lossy(&bytes));
+        self.md.show(render(&doc, &RenderOptions { zoom: 1.0 }));
+        let anchor = self.tabs.borrow().active().map_or(0, |t| t.anchor);
+        self.md.scroll_to_anchor(anchor);
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn activate_path(&self, path: &Path) {
+        let id = self.tabs.borrow().iter().find(|t| t.path == path).expect("the tab is open").id;
+        self.tabs.borrow_mut().activate(id);
+        self.refresh();
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn scroll_to(&self, anchor: usize) {
+        self.md.scroll_to_anchor(anchor);
     }
 
     #[cfg(feature = "drive")]
@@ -87,10 +194,12 @@ impl Window {
 
     #[cfg(feature = "drive")]
     pub fn state(&self) -> serde_json::Value {
-        let path = self.path.borrow();
+        let tabs = self.tabs.borrow();
+        let tab = |t: &Tab| serde_json::json!({ "path": t.path, "temporary": t.temporary });
         serde_json::json!({
-            "tabs": path.iter().map(|p| serde_json::json!({ "path": p })).collect::<Vec<_>>(),
-            "active": 0,
+            "tabs": tabs.iter().map(tab).collect::<Vec<_>>(),
+            "active": tabs.active().map(|t| t.path.clone()),
+            "anchor": self.md.anchor(),
             "text": self.md.text(),
             "open_ms": self.open_time.get().as_millis() as u64,
         })

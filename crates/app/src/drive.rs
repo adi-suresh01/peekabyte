@@ -59,11 +59,15 @@ fn run(app: &AppDelegate, command: &str, arg: &str) {
     let window = app.front().expect("a window is open");
     let set = |f: &dyn Fn(&mut Driver)| f(app.ivars().driver.borrow_mut().as_mut().expect("driver is running"));
     match command {
-        "open" => {
-            window.open(Path::new(arg));
+        "open" | "open-temp" => {
+            window.open(Path::new(arg), command == "open-temp");
             let state = app.ivars();
             state.first_shown.get_or_init(|| state.started.get().expect("set at launch").elapsed());
         }
+        "activate" => window.activate_path(Path::new(arg)),
+        "close" => window.close_tab(),
+        "reopen" => window.reopen_tab(),
+        "scroll-to" => window.scroll_to(arg.parse().expect("scroll-to takes a source offset")),
         "wait" => {
             let ms = arg.parse().expect("wait takes milliseconds");
             set(&|d| d.resume_at = Some(Instant::now() + Duration::from_millis(ms)));

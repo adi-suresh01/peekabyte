@@ -2,7 +2,9 @@
 # Measures memory and fails if a limit from the design is missed.
 #
 #   scripts/measure.sh one              one markdown file open, limit 60MB
-#   RUNS=3 scripts/measure.sh one       repeat; runs go side by side
+#   scripts/measure.sh ten              9 more files open as tabs, limit +10MB
+#   scripts/measure.sh churn            20 files opened and closed, limit +10MB
+#   RUNS=3 scripts/measure.sh one ten   repeat; everything runs side by side
 #
 # Memory is the physical footprint, the figure Activity Monitor shows. It is
 # read 10 seconds after the last action. Each run is its own process, so
@@ -13,6 +15,7 @@ cd "$(dirname "$0")/.."
 runs=${RUNS:-1}
 settle=10
 limit_one=60
+limit_growth=10
 
 cargo build --quiet --release -p mdview --features drive
 app=$PWD/target/release/mdview
@@ -56,6 +59,42 @@ state $tmp/one$1.state"
   await "$tmp/one$1.state" "one$1"
   sleep "$settle"
   check "one #$1" "$(memory "one$1")" "$limit_one"
+}
+
+# grow NAME LABEL: measures with one file open, lets the app run the commands on
+# stdin, measures again, and checks how much was added.
+grow() {
+  local name=$1 before after
+  start "$name" <<< "open fixtures/typical.md
+state $tmp/$name.before
+pause $tmp/$name.go
+$(cat)
+state $tmp/$name.after"
+  await "$tmp/$name.before" "$name"
+  sleep "$settle"
+  before=$(memory "$name")
+  touch "$tmp/$name.go"
+  await "$tmp/$name.after" "$name"
+  sleep "$settle"
+  after=$(memory "$name")
+  check "$2: $before -> $after MB, added" "$(awk -v a="$after" -v b="$before" 'BEGIN { d = a - b; printf "%.1f", (d > 0.1 ? d : 0.1) }')" "$limit_growth"
+}
+
+# copies NAME COUNT: makes COUNT different files the size of typical.md.
+copies() {
+  for i in $(seq "$2"); do
+    sed "s/Harbor/Harbor$i/g" fixtures/typical.md > "$tmp/$1-$i.md"
+    echo "$tmp/$1-$i.md"
+  done
+}
+
+ten() {
+  copies "ten$1" 9 | sed 's/^/open /' | grow "ten$1" "ten #$1"
+}
+
+churn() {
+  copies "churn$1" 20 | sed 's/^/open /; s/$/\
+close/' | grow "churn$1" "churn #$1"
 }
 
 jobs=()
