@@ -1,6 +1,7 @@
 //! Everything in Mdview that is not user interface.
 
 pub mod doc;
+pub mod files;
 mod frontmatter;
 pub mod highlight;
 pub mod kind;
@@ -8,5 +9,6 @@ mod html;
 pub mod markdown;
 pub mod svg;
 pub mod tabs;
+pub mod text;
 pub mod theme;
 pub mod tree;
