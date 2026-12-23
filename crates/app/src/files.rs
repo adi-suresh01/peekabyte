@@ -5,6 +5,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use mdview_core::kind::{FileKind, classify};
+use objc2_foundation::NSFileManager;
+
+use crate::decode::file_url;
+
+/// Moves a file or folder to the macOS Trash. Nothing is ever deleted for good.
+pub fn trash(path: &Path) -> io::Result<()> {
+    // Test runs use a folder of their own instead of the user's Trash.
+    #[cfg(feature = "drive")]
+    if let Some(bin) = std::env::var_os("MDVIEW_TRASH") {
+        return std::fs::rename(path, Path::new(&bin).join(path.file_name().unwrap_or_default()));
+    }
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&file_url(path), None)
+        .map_err(|e| io::Error::other(e.localizedDescription().to_string()))
+}
 
 /// How to show a file. Fails if it is missing or can't be read.
 pub fn kind_of(path: &Path) -> io::Result<FileKind> {

@@ -25,7 +25,14 @@ impl Folder {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        Self(dir)
+        let folder = Self(dir);
+        std::fs::create_dir_all(folder.own("trash")).unwrap();
+        folder
+    }
+
+    /// Files of the test itself, kept out of the folder the app shows.
+    fn own(&self, name: &str) -> PathBuf {
+        self.0.with_extension("own").join(name)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -38,13 +45,14 @@ impl Folder {
 
     /// Runs `script` in this folder and returns the state at the end.
     fn drive(&self, script: &str) -> Value {
-        let state = self.0.join(".state.json");
+        let state = self.own("state.json");
         let _ = std::fs::remove_file(&state);
-        let commands = self.0.join(".drive");
+        let commands = self.own("drive");
         std::fs::write(&commands, format!("{script}\nstate {}\nquit", state.display())).unwrap();
         let mut app = Command::new(env!("CARGO_BIN_EXE_mdview"))
             .current_dir(&self.0)
             .env("MDVIEW_DRIVE", &commands)
+            .env("MDVIEW_TRASH", self.own("trash"))
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
@@ -66,6 +74,7 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.own(""));
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -326,4 +335,116 @@ fn pictures_never_use_double_memory() {
     for script in ["open a.md", "open a.svg\nwait-images", "open a.md\nopen a.svg\nwait-images\nclose"] {
         assert_eq!(folder.drive(&format!("{script}\nwait 200"))["is_8_bit"], true, "{script}");
     }
+}
+
+fn tree(state: &Value) -> Vec<&str> {
+    state["tree"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect()
+}
+
+fn project() -> Folder {
+    Folder::new(&[("a.md", "a"), ("b.md", "b"), ("docs/c.md", "c"), ("docs/deep/d.md", "d"), (".git/x", "")])
+}
+
+#[test]
+fn a_folder_lists_its_files_and_opens_on_request() {
+    let folder = project();
+    let s = folder.drive("folder .");
+    assert_eq!(tree(&s), [">docs", "a.md", "b.md"]);
+    let s = folder.drive("folder .\nexpand docs");
+    assert_eq!(tree(&s), ["vdocs", "  >deep", "  c.md", "a.md", "b.md"]);
+    let s = folder.drive("folder .\nexpand docs\nclick docs");
+    assert_eq!(tree(&s), [">docs", "a.md", "b.md"]);
+}
+
+#[test]
+fn opening_a_file_shows_it_in_the_tree() {
+    let s = project().drive("folder .\nopen docs/deep/d.md");
+    assert_eq!(tree(&s), ["vdocs", "  vdeep", "    d.md", "  c.md", "a.md", "b.md"]);
+    assert!(s["chosen"].as_str().unwrap().ends_with("/docs/deep/d.md"));
+}
+
+#[test]
+fn one_click_reuses_a_tab_and_two_keep_it() {
+    let folder = project();
+    assert_eq!(names(&folder.drive("folder .\nclick a.md\nclick b.md")), ["b.md"]);
+    let s = folder.drive("folder .\ndouble-click a.md\ndouble-click b.md");
+    assert_eq!(names(&s), ["a.md", "b.md"]);
+    assert_eq!(s["tabs"][0]["temporary"], false);
+}
+
+#[test]
+fn renaming_updates_the_tree_and_open_tabs() {
+    let folder = project();
+    let s = folder.drive("folder .\nopen a.md\nopen docs/c.md\nrename a.md z.md\nrename docs notes");
+    assert_eq!(names(&s), ["z.md", "c.md"]);
+    assert!(s["active"].as_str().unwrap().ends_with("/notes/c.md"));
+    assert_eq!(tree(&s), ["vnotes", "  >deep", "  c.md", "b.md", "z.md"]);
+    assert!(folder.path("z.md").exists() && !folder.path("a.md").exists());
+    let s = folder.drive("folder .\nrename z.md b.md");
+    assert_eq!(s["notice"], "This name is already taken");
+    assert_eq!(std::fs::read_to_string(folder.path("b.md")).unwrap(), "b");
+}
+
+#[test]
+fn new_files_and_folders_appear() {
+    let folder = project();
+    let s = folder.drive("folder .\nnew-file docs n.md\nnew-folder . empty");
+    assert_eq!(names(&s), ["n.md"]);
+    assert_eq!(tree(&s), ["vdocs", "  >deep", "  c.md", "  n.md", ">empty", "a.md", "b.md"]);
+    assert!(folder.path("empty").is_dir());
+    let s = folder.drive("folder .\nnew-file . a.md");
+    assert_eq!(s["notice"], "This name is already taken");
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "a");
+}
+
+#[test]
+fn trashed_files_leave_the_tree_and_their_tabs() {
+    let folder = project();
+    let s = folder.drive("folder .\nopen a.md\nopen docs/c.md\ntrash docs\ntrash a.md");
+    assert_eq!((names(&s), tree(&s)), (vec![], vec!["b.md"]));
+    assert_eq!(std::fs::read_to_string(folder.own("trash/a.md")).unwrap(), "a");
+}
+
+#[test]
+fn a_folder_that_disappears_does_no_harm() {
+    let folder = Folder::new(&[("root/a.md", "a"), ("root/sub/b.md", "b")]);
+    std::fs::rename(folder.path("root"), folder.path("moved")).unwrap();
+    let s = folder.drive("folder moved\nmove moved gone\nclick a.md\nexpand sub\nclick sub");
+    assert!(s["notice"].as_str().unwrap().starts_with("Not found: "));
+    let s = folder.drive("folder nowhere");
+    assert_eq!(tree(&s), ["Can't read this folder"]);
+}
+
+#[test]
+fn links_to_folders_open_them_in_the_tree() {
+    let folder = Folder::new(&[("a.md", "[d](docs)"), ("docs/c.md", "c")]);
+    let s = folder.drive("folder .\nopen a.md\nclick-link 0");
+    assert_eq!(tree(&s), ["vdocs", "  c.md", "a.md"]);
+    assert_eq!(names(&s), ["a.md"]);
+}
+
+#[test]
+fn the_sidebar_keeps_its_width_and_hides() {
+    let folder = project();
+    let normal = folder.drive("folder .");
+    let wide = folder.drive("folder .\nresize 1700 800");
+    // Names may use the whole width, less a little for a scroll bar.
+    assert!(normal["name_width"].as_f64().unwrap() > 235.0, "{normal}");
+    assert_eq!((normal["sidebar_width"].as_f64(), wide["sidebar_width"].as_f64()), (Some(260.0), Some(260.0)));
+    let hidden = folder.drive("folder .\nopen a.md\nsidebar");
+    assert_eq!(hidden["sidebar_width"], 0.0);
+    assert!(hidden["page_width"].as_f64().unwrap() > normal["page_width"].as_f64().unwrap() + 200.0);
+    assert_eq!(folder.drive("folder .\nsidebar\nsidebar")["sidebar_width"], 260.0);
+}
+
+#[test]
+fn names_are_typed_in_place() {
+    let folder = project();
+    let s = folder.drive("folder .\nexpand docs\ntype-escape a.md\ntype-escape-new docs\nwait 50");
+    assert_eq!(tree(&s), ["vdocs", "  >deep", "  c.md", "a.md", "b.md"]);
+    assert_eq!(s["notice"], Value::Null);
+    let s = folder.drive("folder .\ntype-name a.md z.md\ntype-new docs/ new.md\ntype-new b.md beside.md\nwait 50");
+    assert_eq!(tree(&s), ["vdocs", "  >deep", "  c.md", "  new.md", "b.md", "beside.md", "z.md"]);
+    let s = folder.drive("folder .\ntype-name z.md b.md\nwait 50");
+    assert_eq!((s["notice"].as_str(), tree(&s).len()), (Some("This name is already taken"), 4));
 }

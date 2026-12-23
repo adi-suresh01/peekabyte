@@ -60,6 +60,11 @@ pub fn tick(app: &AppDelegate, timer: &NSTimer) {
 
 fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
     let window = app.front().expect("a window is open");
+    // A path inside the folder on show.
+    let place = |path: &str| {
+        let folder = window.sidebar().folder().expect("a folder is on show");
+        if path == "." { folder } else { folder.join(path) }
+    };
     let set = |f: &dyn Fn(&mut Driver)| f(app.ivars().driver.borrow_mut().as_mut().expect("driver is running"));
     match command {
         "open" | "open-temp" => {
@@ -86,7 +91,30 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             item.setTag(NSTextFinderAction::ShowFindInterface.0);
             window.find(Some(&item));
         }
+        "folder" => window.set_folder(Path::new(arg)),
+        "sidebar" => window.toggle_sidebar(),
+        "click" => window.sidebar().click_path(&place(arg), true),
+        "double-click" => window.sidebar().click_path(&place(arg), false),
+        "expand" => assert!(window.sidebar().show_path(&place(arg), true), "{arg} is in the folder"),
+        "type-escape" => window.sidebar().type_name(&place(arg), None, false),
+        "type-escape-new" => window.sidebar().type_name(&place(arg), None, true),
+        "type-name" | "type-new" => {
+            let (path, name) = arg.split_once(' ').expect("takes a path and a name");
+            window.sidebar().type_name(&place(path), Some(name), command == "type-new");
+        }
+        "trash" => window.sidebar().trash_path(&place(arg)),
+        "rename" | "new-file" | "new-folder" | "move" => {
+            let (path, name) = arg.split_once(' ').expect("takes a path and a name");
+            match command {
+                "rename" => window.sidebar().rename_path(&place(path), name),
+                // Behind the app's back, as another program would.
+                "move" => std::fs::rename(path, name).expect("can be moved"),
+                kind => window.sidebar().create(&place(path), name, kind == "new-folder"),
+            }
+        }
         "wait-images" => {
+            // Images load when they are first drawn, so make sure that has happened.
+            window.draw_now();
             if !window.images().is_idle() {
                 set(&|d| d.commands.push_front(line.to_owned()));
             }

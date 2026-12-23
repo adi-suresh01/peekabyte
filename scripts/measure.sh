@@ -58,7 +58,9 @@ check() {
 }
 
 one() {
-  start "one$1" <<< "open fixtures/typical.md
+  start "one$1" <<< "folder .
+expand crates/app/src
+open fixtures/typical.md
 state $tmp/one$1.state"
   await "$tmp/one$1.state" "one$1"
   sleep "$settle"
@@ -69,7 +71,9 @@ state $tmp/one$1.state"
 # stdin, measures again, and checks how much was added.
 grow() {
   local name=$1 before after
-  start "$name" <<< "open fixtures/typical.md
+  start "$name" <<< "folder .
+expand crates/app/src
+open fixtures/typical.md
 state $tmp/$name.before
 pause $tmp/$name.go
 $(cat)

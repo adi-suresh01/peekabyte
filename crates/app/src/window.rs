@@ -13,11 +13,11 @@ use mdview_core::markdown;
 use mdview_core::tabs::{Tab, TabId, Tabs};
 use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSBox,
-    NSBoxType, NSColor, NSColorSpace, NSSplitView, NSSplitViewDividerStyle, NSTitlePosition, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSColorSpace,
+     NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
@@ -29,14 +29,15 @@ use crate::images::Images;
 use crate::md_view::MdView;
 use crate::memory::release_soon;
 use crate::render::{DETAILS_LINK, RenderOptions, color, render, render_text};
+use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::toast::Toast;
-
-const SIDEBAR_WIDTH: f64 = 260.0;
 
 pub struct Window {
     ns: Retained<NSWindow>,
     bar: Retained<TabBar>,
+    split: Retained<NSSplitView>,
+    sidebar: Retained<Sidebar>,
     md: MdView,
     /// Exists only while an image is shown, because even a hidden view keeps
     /// the memory of its picture.
@@ -83,8 +84,8 @@ impl Window {
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), frame);
         split.setVertical(true);
         split.setDividerStyle(NSSplitViewDividerStyle::Thin);
-        let sidebar = filled_box(mtm, rect(SIDEBAR_WIDTH, 800.0), &color(DARK_MODERN.sidebar_bg));
-        let content_width = 1200.0 - SIDEBAR_WIDTH - 1.0;
+        let sidebar = Sidebar::new(mtm, 800.0);
+        let content_width = 1200.0 - sidebar::WIDTH - 1.0;
         let content = NSView::initWithFrame(NSView::alloc(mtm), rect(content_width, 800.0));
         let bar_frame = NSRect::new(NSPoint::new(0.0, 800.0 - tabbar::HEIGHT), NSSize::new(content_width, tabbar::HEIGHT));
         let bar = TabBar::new(mtm, bar_frame);
@@ -95,14 +96,17 @@ impl Window {
         );
         content.addSubview(md.view());
         content.addSubview(&bar);
-        split.addSubview(&sidebar);
+        split.addSubview(sidebar.view());
         split.addSubview(&content);
         ns.setContentView(Some(&split));
-        split.setPosition_ofDividerAtIndex(SIDEBAR_WIDTH, 0);
+        split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
+        split.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
 
         let window = Rc::new(Self {
             ns,
             bar,
+            split,
+            sidebar,
             md,
             image: RefCell::default(),
             toast: Toast::default(),
@@ -125,6 +129,19 @@ impl Window {
             window.refresh();
         });
         let weak = Rc::downgrade(&window);
+        window.sidebar.on_event(move |event| {
+            let Some(window) = weak.upgrade() else { return };
+            match event {
+                SidebarEvent::Open { path, temporary } => window.open(&path, temporary),
+                SidebarEvent::Moved { from, to } => {
+                    window.tabs.borrow_mut().moved(&from, &to);
+                    window.refresh();
+                }
+                SidebarEvent::Trashed(path) => window.close_inside(&path),
+                SidebarEvent::Failed(reason) => window.notify(&reason, None),
+            }
+        });
+        let weak = Rc::downgrade(&window);
         window.md.page().on_link(move |link| {
             if let Some(window) = weak.upgrade() {
                 window.follow(link);
@@ -139,6 +156,39 @@ impl Window {
         window
     }
 
+    /// Shows a folder in the sidebar.
+    pub fn set_folder(&self, path: &Path) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        // `.` and `..` would end up in the title and in the paths of tabs.
+        let path = path.canonicalize().unwrap_or(path);
+        self.sidebar.set_folder(&path);
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        self.ns.setTitle(&NSString::from_str(&name));
+    }
+
+    pub fn toggle_sidebar(&self) {
+        let view = self.sidebar.view();
+        view.setHidden(!view.isHidden());
+        self.split.adjustSubviews();
+    }
+
+    pub fn focus_sidebar(&self) {
+        if self.sidebar.view().isHidden() {
+            self.toggle_sidebar();
+        }
+        self.ns.makeFirstResponder(Some(self.sidebar.outline()));
+    }
+
+    /// Closes the tabs of a file, or of everything in a folder.
+    fn close_inside(&self, path: &Path) {
+        self.remember_place();
+        let ids: Vec<_> = self.tabs.borrow().iter().filter(|t| t.path.starts_with(path)).map(|t| t.id).collect();
+        for id in ids {
+            self.tabs.borrow_mut().close(id);
+        }
+        self.refresh();
+    }
+
     pub fn show(&self) {
         self.ns.makeKeyAndOrderFront(None);
     }
@@ -151,6 +201,10 @@ impl Window {
     pub fn open(&self, path: &Path, temporary: bool) {
         let started = Instant::now();
         let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let is_app = path.extension().is_some_and(|e| e == "app");
+        if path.is_dir() && !is_app && self.sidebar.show_path(path, true) {
+            return;
+        }
         match kind_of(path) {
             Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
             Ok(FileKind::External) => return self.open_outside(&file_url(path)),
@@ -158,6 +212,9 @@ impl Window {
             Ok(FileKind::Markdown | FileKind::Image | FileKind::Text) => {}
         }
         self.toast.hide();
+        if self.sidebar.folder().is_none() {
+            self.set_folder(path.parent().unwrap_or(Path::new("/")));
+        }
         self.tabs.borrow_mut().open(path, temporary);
         self.refresh();
         self.ns.displayIfNeeded();
@@ -209,6 +266,9 @@ impl Window {
             self.load();
             self.md.scroll_to_anchor(self.tabs.borrow().active().map_or(0, |t| t.anchor));
             release_soon();
+        }
+        if let Some(tab) = self.tabs.borrow().active() {
+            self.sidebar.show_path(&tab.path, false);
         }
         let tabs = self.tabs.borrow();
         let label = |t: &Tab| {
@@ -377,6 +437,16 @@ impl Window {
     }
 
     #[cfg(feature = "drive")]
+    pub fn draw_now(&self) {
+        self.ns.displayIfNeeded();
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn sidebar(&self) -> &Sidebar {
+        &self.sidebar
+    }
+
+    #[cfg(feature = "drive")]
     pub fn md(&self) -> &MdView {
         &self.md
     }
@@ -409,6 +479,10 @@ impl Window {
             "scroll": self.md.scroll_y(),
             "finding": self.md.is_finding(),
             "zoom": self.zoom.get(),
+            "tree": self.sidebar.rows(),
+            "name_width": self.sidebar.name_width(),
+            "chosen": self.sidebar.chosen(),
+            "sidebar_width": if self.sidebar.view().isHidden() { 0.0 } else { self.sidebar.view().frame().size.width },
             "notice": self.toast.message(),
             "opened_outside": *self.opened_outside.borrow(),
             "image_edges": self.md.image_edges(),
@@ -425,14 +499,4 @@ impl Window {
 
 fn rect(width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height))
-}
-
-fn filled_box(mtm: MainThreadMarker, frame: NSRect, fill: &NSColor) -> Retained<NSBox> {
-    let b = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
-    b.setBoxType(NSBoxType::Custom);
-    b.setTitlePosition(NSTitlePosition::NoTitle);
-    #[expect(deprecated)]
-    b.setBorderType(NSBorderType::NoBorder);
-    b.setFillColor(fill);
-    b
 }

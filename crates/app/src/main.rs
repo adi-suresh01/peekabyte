@@ -12,6 +12,7 @@ mod memory;
 mod menu;
 mod page;
 mod render;
+mod sidebar;
 mod tabbar;
 mod text_box;
 mod toast;
@@ -98,6 +99,16 @@ define_class!(
             self.zoom(None);
         }
 
+        #[unsafe(method(toggleFileList:))]
+        fn toggle_sidebar(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::toggle_sidebar);
+        }
+
+        #[unsafe(method(focusFileList:))]
+        fn focus_sidebar(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::focus_sidebar);
+        }
+
         #[unsafe(method(revealFile:))]
         fn reveal_file(&self, _: Option<&AnyObject>) {
             self.with_front(Window::reveal_file);
@@ -144,8 +155,12 @@ impl AppDelegate {
         menu::install(mtm);
         let window = Window::new(mtm);
         self.ivars().windows.borrow_mut().push(window.clone());
-        if let Some(path) = std::env::args_os().nth(1) {
-            window.open(&PathBuf::from(path), false);
+        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
+            if path.is_dir() {
+                window.set_folder(&path);
+            } else {
+                window.open(&path, false);
+            }
         }
         window.show();
         // Test runs stay in the background so they do not steal the keyboard.

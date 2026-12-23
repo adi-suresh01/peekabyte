@@ -49,3 +49,12 @@ settings (`memory.rs`), without which a closed image left 24 MB behind.
 
 Figures for the same file still differ by up to 8 MB between runs. macOS sometimes
 sets up its graphics hardware for a window and sometimes does not.
+
+## Task 7: with a folder open in the sidebar
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| One file open | 43.1 | 43.3 |
+| Ten files open as tabs | 43.0 | 42.9 |
+| After opening and closing 20 more files | 43.3 | 42.9 |
+| Before, then after a 6000x4000 image was opened, zoomed and closed | 39.5, 39.7 | 39.5, 39.8 |

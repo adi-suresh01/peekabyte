@@ -31,6 +31,9 @@ pub fn install(mtm: MainThreadMarker) {
             find(mtm, "Find Previous", "g", COMMAND | SHIFT, NSTextFinderAction::PreviousMatch),
         ]),
         ("View", vec![
+            item(mtm, "Show or Hide Sidebar", sel!(toggleFileList:), "b", COMMAND),
+            item(mtm, "Explorer", sel!(focusFileList:), "e", COMMAND | SHIFT),
+            separator(mtm),
             item(mtm, "Zoom In", sel!(zoomIn:), "=", COMMAND),
             hidden(item(mtm, "Zoom In", sel!(zoomIn:), "+", COMMAND)),
             item(mtm, "Zoom Out", sel!(zoomOut:), "-", COMMAND),

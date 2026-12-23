@@ -32,6 +32,13 @@ pub struct Theme {
     pub heading_rule: Rgba,
     pub table_header_rule: Rgba,
     pub table_row_rule: Rgba,
+    /// The chosen row in the sidebar, with and without the keyboard focus.
+    pub row_focused: Rgba,
+    pub row_chosen: Rgba,
+    pub input_bg: Rgba,
+    pub icon_markdown: Rgba,
+    pub icon_image: Rgba,
+    pub icon_other: Rgba,
     pub code: CodeColors,
 }
 
@@ -67,6 +74,12 @@ pub static DARK_MODERN: Theme = Theme {
     heading_rule: white(46),
     table_header_rule: white(176),
     table_row_rule: white(46),
+    row_focused: rgb(0x04395E),
+    row_chosen: rgb(0x37373D),
+    input_bg: rgb(0x313131),
+    icon_markdown: rgb(0x519ABA),
+    icon_image: rgb(0xA074C4),
+    icon_other: rgb(0x9D9D9D),
     code: CodeColors {
         comment: rgb(0x6A9955),
         string: rgb(0xCE9178),
