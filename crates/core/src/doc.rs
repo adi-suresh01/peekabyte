@@ -72,3 +72,34 @@ pub struct ImageRef {
     pub alt: String,
     pub width: Option<u32>,
 }
+
+impl Document {
+    /// The words of the document without styling, one line per block.
+    pub fn plain_text(&self) -> String {
+        blocks_text(&self.blocks)
+    }
+}
+
+fn blocks_text(blocks: &[Block]) -> String {
+    join(blocks.iter().map(|b| match &b.kind {
+        BlockKind::Heading { text, .. } | BlockKind::Paragraph { text, .. } => spans_text(text),
+        BlockKind::Code { text, .. } => text.clone(),
+        BlockKind::Quote(inner) => blocks_text(inner),
+        BlockKind::List { items, .. } => join(items.iter().map(|i| blocks_text(&i.blocks))),
+        BlockKind::Table { header, rows, .. } => {
+            let line = |cells: &Vec<Cell>| cells.iter().map(|c| spans_text(c)).collect::<Vec<_>>().join("\t");
+            join(std::iter::once(header).chain(rows).map(line))
+        }
+        BlockKind::Frontmatter(rows) => join(rows.iter().map(|(k, v)| format!("{k}\t{v}"))),
+        BlockKind::Details { summary, body } => join([spans_text(summary), blocks_text(body)].into_iter()),
+        BlockKind::Rule => String::new(),
+    }))
+}
+
+fn join(parts: impl Iterator<Item = String>) -> String {
+    parts.filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+pub(crate) fn spans_text(spans: &[Span]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect()
+}
