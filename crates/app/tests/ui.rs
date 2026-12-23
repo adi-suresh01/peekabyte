@@ -116,3 +116,66 @@ fn every_nesting_of_blocks_draws() {
     let s = drive(&[("n.md", include_str!("../../../fixtures/nesting.md"))], "open n.md\nwait 100");
     assert!(s["text"].as_str().unwrap().contains("heading last"));
 }
+
+#[test]
+fn copying_everything_gives_clean_plain_text() {
+    let page = "# T\n\n- one\n- two\n\n| h | i |\n|---|---|\n| c | d |\n\n```\n\tcode\tx\n```\n\nend  \nlast";
+    let s = drive(&[("a.md", page)], "open a.md\ncopy-all");
+    assert_eq!(s["clipboard_text"], "T\n\u{2022} one\n\u{2022} two\nh\ti\nc\td\n\tcode\tx\nend\nlast\n");
+}
+
+#[test]
+fn details_start_closed_and_open_on_click() {
+    let files = [("a.md", "<details>\n<summary>More</summary>\n\nhidden\n\n</details>")];
+    let text = |script: &str| drive(&files, script)["text"].as_str().unwrap().to_owned();
+    let closed = text("open a.md");
+    assert!(closed.contains("More") && !closed.contains("hidden"), "{closed}");
+    assert!(text("open a.md\nclick-link 0").contains("hidden"));
+    assert!(!text("open a.md\nclick-link 0\nclick-link 0").contains("hidden"));
+}
+
+#[test]
+fn heading_link_scrolls() {
+    let page = format!("[go](#target)\n\n{}# Target\n\n{}", "text\n\n".repeat(200), "more\n\n".repeat(200));
+    let s = drive(&[("a.md", &page)], "open a.md\nclick-link 0");
+    assert_eq!(s["anchor"].as_u64().unwrap() as usize, page.find("# Target").unwrap());
+}
+
+#[test]
+fn footnote_link_scrolls_to_the_note() {
+    let page = format!("a[^1]\n\n[^1]: the note\n\n{}", "text\n\n".repeat(200));
+    let s = drive(&[("a.md", &page)], "open a.md\nclick-link 0");
+    assert!(s["scroll"].as_f64().unwrap() > 1000.0, "{s}");
+}
+
+#[test]
+fn zoom_changes_size_and_keeps_the_place() {
+    let page = long("a");
+    let target = page.find("a paragraph 150").unwrap();
+    let folder = Folder::new(&[("a.md", &page)]);
+    let place = format!("open a.md\nscroll-to {target}");
+    let normal = folder.drive(&place);
+    let bigger = folder.drive(&format!("{place}\nzoom in\nzoom in"));
+    assert!(bigger["height"].as_f64().unwrap() > normal["height"].as_f64().unwrap() * 1.1);
+    assert_eq!(bigger["anchor"], target);
+    let back = folder.drive(&format!("{place}\nzoom in\nzoom out\nzoom in\nzoom reset"));
+    assert_eq!(back["height"], normal["height"]);
+    let least = folder.drive(&format!("open a.md{}", "\nzoom out".repeat(30)));
+    assert_eq!(least["zoom"], 0.5);
+}
+
+#[test]
+fn resizing_keeps_the_place_and_the_height_right() {
+    let page: String = (0..200).map(|i| format!("{i} {}\n\n", "some words that wrap ".repeat(12))).collect();
+    let target = page.find("\n150 ").unwrap() + 1;
+    let folder = Folder::new(&[("a.md", &page)]);
+    let resized = folder.drive(&format!("open a.md\nscroll-to {target}\nresize 700 600"));
+    let opened = folder.drive("resize 700 600\nopen a.md");
+    assert_eq!(resized["height"], opened["height"]);
+    assert_eq!(resized["anchor"], target);
+}
+
+#[test]
+fn find_opens_the_find_bar() {
+    assert_eq!(drive(&[("a.md", "x")], "open a.md\nfind")["finding"], true);
+}

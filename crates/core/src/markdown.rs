@@ -461,12 +461,14 @@ impl Builder {
             }
         }
         items.extend(self.footnotes.drain(..).map(|(_, blocks)| blocks));
+        let mut footnotes = None;
         if !items.is_empty() {
             let items = items.into_iter().map(|blocks| ListItem { task: None, loose: false, blocks }).collect();
             self.push_block(BlockKind::Rule, end..end);
             self.push_block(BlockKind::List { start: Some(1), items }, end..end);
+            footnotes = Some(self.done.len() - 1);
         }
-        Document { blocks: self.done }
+        Document { blocks: self.done, footnotes }
     }
 
     // HTML
@@ -710,7 +712,7 @@ fn into_spans(kind: BlockKind) -> Vec<Span> {
     match kind {
         BlockKind::Paragraph { text, .. } | BlockKind::Heading { text, .. } => text,
         other => {
-            let doc = Document { blocks: vec![Block { kind: other, src: 0..0 }] };
+            let doc = Document { blocks: vec![Block { kind: other, src: 0..0 }], footnotes: None };
             vec![Span { text: doc.plain_text(), ..Span::default() }]
         }
     }
@@ -930,6 +932,7 @@ mod tests {
         assert!(d.plain_text().ends_with("b\nnote"), "{}", d.plain_text());
         let BlockKind::Paragraph { text, .. } = &d.blocks[0].kind else { panic!() };
         assert_eq!((text[1].text.as_str(), text[1].style.sup), ("1", true));
+        assert_eq!((text[1].link.as_deref(), d.footnotes), (Some("#footnote-1"), Some(3)));
     }
 
     #[test]

@@ -4,14 +4,18 @@
 mod drive;
 mod md_view;
 mod menu;
+mod page;
 mod render;
 mod tabbar;
 mod text_box;
 mod window;
 
-use std::cell::{OnceCell, RefCell};
+#[cfg(feature = "drive")]
+use std::cell::OnceCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(feature = "drive")]
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -23,11 +27,13 @@ use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 use window::Window;
 
 pub struct AppState {
-    started: OnceCell<Instant>,
+    #[cfg(feature = "drive")]
+    started: Instant,
     /// Time from launch until the first file was on screen.
     #[cfg(feature = "drive")]
     first_shown: OnceCell<std::time::Duration>,
     windows: RefCell<Vec<Rc<Window>>>,
+    zoom_percent: Cell<i32>,
     #[cfg(feature = "drive")]
     driver: RefCell<Option<drive::Driver>>,
 }
@@ -65,6 +71,26 @@ define_class!(
             self.with_front(Window::reopen_tab);
         }
 
+        #[unsafe(method(findInFile:))]
+        fn find_in_file(&self, sender: Option<&AnyObject>) {
+            self.with_front(|w| w.find(sender));
+        }
+
+        #[unsafe(method(zoomIn:))]
+        fn zoom_in(&self, _: Option<&AnyObject>) {
+            self.zoom(Some(1));
+        }
+
+        #[unsafe(method(zoomOut:))]
+        fn zoom_out(&self, _: Option<&AnyObject>) {
+            self.zoom(Some(-1));
+        }
+
+        #[unsafe(method(zoomReset:))]
+        fn zoom_reset(&self, _: Option<&AnyObject>) {
+            self.zoom(None);
+        }
+
         #[unsafe(method(nextTab:))]
         fn next_tab(&self, _: Option<&AnyObject>) {
             self.with_front(|w| w.step_tab(1));
@@ -86,12 +112,14 @@ define_class!(
 );
 
 impl AppDelegate {
-    fn new(mtm: MainThreadMarker, started: Instant) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, #[cfg(feature = "drive")] started: Instant) -> Retained<Self> {
         let state = AppState {
-            started: OnceCell::from(started),
+            #[cfg(feature = "drive")]
+            started,
             #[cfg(feature = "drive")]
             first_shown: OnceCell::new(),
             windows: RefCell::default(),
+            zoom_percent: Cell::new(100),
             #[cfg(feature = "drive")]
             driver: RefCell::default(),
         };
@@ -121,6 +149,15 @@ impl AppDelegate {
         windows.iter().find(|w| w.is_key()).or(windows.last()).cloned()
     }
 
+    /// Zooms every window by `steps` of 10%, or back to normal.
+    fn zoom(&self, steps: Option<i32>) {
+        let percent = &self.ivars().zoom_percent;
+        percent.set(steps.map_or(100, |s| (percent.get() + s * 10).clamp(50, 300)));
+        for window in &*self.ivars().windows.borrow() {
+            window.set_zoom(f64::from(percent.get()) / 100.0);
+        }
+    }
+
     fn with_front(&self, action: impl FnOnce(&Window)) {
         if let Some(window) = self.front() {
             action(&window);
@@ -129,11 +166,16 @@ impl AppDelegate {
 }
 
 fn main() {
+    #[cfg(feature = "drive")]
     let started = Instant::now();
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    let delegate = AppDelegate::new(mtm, started);
+    let delegate = AppDelegate::new(
+        mtm,
+        #[cfg(feature = "drive")]
+        started,
+    );
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
 }

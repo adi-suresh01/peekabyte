@@ -5,55 +5,32 @@ use std::cell::RefCell;
 
 use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSLayoutManager, NSScrollView, NSTextContainer, NSTextStorage, NSTextView, NSView,
+    NSAutoresizingMaskOptions, NSCursor, NSCursorAttributeName, NSScrollView, NSTextContainer, NSTextStorage, NSView,
 };
-use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize};
 
-use objc2_quartz_core::kCAContentsFormatRGBA8Uint;
-
-use crate::render::{BlockPlace, Rendered, color};
+use crate::page::{PageLayout, PageView};
+use crate::render::{Rendered, color};
 
 const SIDE_PADDING: f64 = 26.0;
 const TOP_PADDING: f64 = 14.0;
 
-define_class!(
-    #[unsafe(super(NSTextView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MdviewPage"]
-    struct PageView;
-
-    impl PageView {
-        #[unsafe(method(viewWillDraw))]
-        fn view_will_draw(&self) {
-            use_plain_color(self);
-            unsafe { msg_send![super(self), viewWillDraw] }
-        }
-    }
-);
-
-/// Keeps the picture of a view at 8 bits per color channel.
-///
-/// Left alone, macOS may pick 16 bits, which doubles the memory for the page
-/// on screen and gains nothing for text. The picture sits in a layer that
-/// AppKit adds below the view's own, so that is where the format is set.
-pub fn use_plain_color(view: &NSView) {
-    let Some(layer) = view.layer() else { return };
-    let inner = unsafe { layer.sublayers() };
-    for layer in inner.iter().flat_map(|l| l.iter()) {
-        layer.setContentsFormat(unsafe { kCAContentsFormatRGBA8Uint });
-    }
-}
-
 pub struct MdView {
     scroll: Retained<NSScrollView>,
-    text: Retained<PageView>,
+    page: Retained<PageView>,
     /// The text view does not keep its storage alive when built this way.
     storage: Retained<NSTextStorage>,
-    layout: Retained<NSLayoutManager>,
-    container: Retained<NSTextContainer>,
-    blocks: RefCell<Vec<BlockPlace>>,
+    shown: RefCell<Shown>,
+}
+
+/// What is known about the document on screen, besides its text.
+#[derive(Default)]
+struct Shown {
+    blocks: Vec<crate::render::BlockPlace>,
+    anchors: Vec<(String, usize)>,
 }
 
 impl MdView {
@@ -61,7 +38,7 @@ impl MdView {
         // Building the layout manager by hand selects TextKit 1, which is what
         // draws text blocks and tables.
         let storage = NSTextStorage::new();
-        let layout = NSLayoutManager::new();
+        let layout = PageLayout::new();
         // Laying out only what is visible makes macOS guess the rest, and the
         // page then jumps while scrolling. A 140KB file takes about 50ms in full.
         layout.setAllowsNonContiguousLayout(false);
@@ -74,56 +51,56 @@ impl MdView {
         container.setLineFragmentPadding(0.0);
         layout.addTextContainer(&container);
 
-        let text: Retained<PageView> = unsafe {
-            msg_send![PageView::alloc(mtm), initWithFrame: frame, textContainer: &*container]
-        };
-        text.setEditable(false);
-        text.setSelectable(true);
-        text.setVerticallyResizable(true);
-        text.setHorizontallyResizable(false);
-        text.setMinSize(NSSize::new(0.0, frame.size.height));
-        text.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
-        text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        text.setTextContainerInset(NSSize::new(SIDE_PADDING, TOP_PADDING));
-        text.setBackgroundColor(&color(DARK_MODERN.content_bg));
+        let page = PageView::new(mtm, frame, &container);
+        page.setEditable(false);
+        page.setSelectable(true);
+        page.setVerticallyResizable(true);
+        page.setHorizontallyResizable(false);
+        page.setMinSize(NSSize::new(0.0, frame.size.height));
+        page.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
+        page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        page.setTextContainerInset(NSSize::new(SIDE_PADDING, TOP_PADDING));
+        page.setBackgroundColor(&color(DARK_MODERN.content_bg));
+        page.setUsesFindBar(true);
+        page.setIncrementalSearchingEnabled(true);
+        // Links already carry their color, so only the pointer is set here.
+        let hand: Retained<AnyObject> = NSCursor::pointingHandCursor().into_super().into_super();
+        let link = NSDictionary::from_retained_objects(&[unsafe { NSCursorAttributeName }], &[hand]);
+        unsafe { page.setLinkTextAttributes(Some(&link)) };
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setDrawsBackground(true);
         scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
-        scroll.setDocumentView(Some(&text));
-        Self { scroll, text, storage, layout, container, blocks: RefCell::default() }
+        scroll.setDocumentView(Some(&page));
+        Self { scroll, page, storage, shown: RefCell::default() }
     }
 
     pub fn view(&self) -> &NSView {
         &self.scroll
     }
 
+    pub fn page(&self) -> &PageView {
+        &self.page
+    }
+
     pub fn show(&self, rendered: Rendered) {
         self.storage.setAttributedString(&rendered.text);
-        *self.blocks.borrow_mut() = rendered.blocks;
-        self.layout.ensureLayoutForTextContainer(&self.container);
-        self.text.sizeToFit();
-        self.text.scrollPoint(NSPoint::new(0.0, 0.0));
+        *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors };
+        self.page.lay_out();
     }
 
     /// Drops the document, so a hidden or empty view holds no content.
     pub fn clear(&self) {
         self.storage.setAttributedString(&NSAttributedString::new());
-        self.blocks.borrow_mut().clear();
+        *self.shown.borrow_mut() = Shown::default();
     }
 
     /// Source offset of whatever is at the top of the view.
     pub fn anchor(&self) -> usize {
-        let top = self.scroll.contentView().bounds().origin.y - TOP_PADDING;
-        if top <= 0.0 || self.storage.length() == 0 {
-            return 0;
-        }
-        // One point down, so a line that starts exactly at the top counts.
-        let glyph = self.layout.glyphIndexForPoint_inTextContainer(NSPoint::new(0.0, top + 1.0), &self.container);
-        let char = self.layout.characterIndexForGlyphAtIndex(glyph);
-        let blocks = self.blocks.borrow();
+        let Some(char) = self.page.top_char() else { return 0 };
+        let blocks = &self.shown.borrow().blocks;
         let at = blocks.partition_point(|b| b.text.location <= char).saturating_sub(1);
         blocks.get(at).map_or(0, |b| {
             b.src.start + scale(char.saturating_sub(b.text.location), b.text.length, b.src.len())
@@ -131,26 +108,64 @@ impl MdView {
     }
 
     pub fn scroll_to_anchor(&self, anchor: usize) {
-        let blocks = self.blocks.borrow();
+        let blocks = &self.shown.borrow().blocks;
         let at = blocks.partition_point(|b| b.src.start <= anchor).saturating_sub(1);
         let Some(b) = blocks.get(at).filter(|_| anchor > 0) else {
-            return self.text.scrollPoint(NSPoint::new(0.0, 0.0));
+            return self.page.scrollPoint(NSPoint::new(0.0, 0.0));
         };
         let inside = anchor.saturating_sub(b.src.start).min(b.src.len());
-        let char = b.text.location + scale(inside, b.src.len(), b.text.length.saturating_sub(1));
-        let glyph = self.layout.glyphIndexForCharacterAtIndex(char);
-        let line = unsafe { self.layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut()) };
-        self.text.scrollPoint(NSPoint::new(0.0, line.origin.y + TOP_PADDING));
+        self.page.scroll_to_char(b.text.location + scale(inside, b.src.len(), b.text.length.saturating_sub(1)));
     }
 
-    #[cfg(feature = "drive")]
-    pub fn view_height(&self) -> f64 {
-        self.text.frame().size.height
+    /// Scrolls to a heading or footnote by its link name.
+    pub fn scroll_to_name(&self, name: &str) {
+        let anchors = &self.shown.borrow().anchors;
+        if let Some((_, char)) = anchors.iter().find(|(n, _)| n == name) {
+            self.page.scroll_to_char(*char);
+        }
     }
 
-    #[cfg(feature = "drive")]
+    pub fn scroll_y(&self) -> f64 {
+        self.scroll.contentView().bounds().origin.y
+    }
+
+    pub fn set_scroll_y(&self, y: f64) {
+        self.page.scrollPoint(NSPoint::new(0.0, y));
+    }
+}
+
+#[cfg(feature = "drive")]
+impl MdView {
+    pub fn height(&self) -> f64 {
+        self.page.frame().size.height
+    }
+
     pub fn text(&self) -> String {
-        self.text.string().to_string()
+        self.page.string().to_string()
+    }
+
+    pub fn is_finding(&self) -> bool {
+        objc2_app_kit::NSTextFinderBarContainer::isFindBarVisible(&*self.scroll)
+    }
+
+    /// Clicks the `n`th link on the page.
+    pub fn click_link(&self, n: usize) {
+        let text = &self.storage;
+        let (mut at, mut seen) = (0, 0);
+        while at < text.length() {
+            let mut run = objc2_foundation::NSRange::new(0, 0);
+            let all = objc2_foundation::NSRange::new(0, text.length());
+            let name = unsafe { objc2_app_kit::NSLinkAttributeName };
+            let link = unsafe { text.attribute_atIndex_longestEffectiveRange_inRange(name, at, &mut run, all) };
+            if let Some(link) = link {
+                if seen == n {
+                    return unsafe { self.page.clickedOnLink_atIndex(&link, at) };
+                }
+                seen += 1;
+            }
+            at = run.location + run.length;
+        }
+        panic!("the page has only {seen} links");
     }
 }
 

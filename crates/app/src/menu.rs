@@ -3,7 +3,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSTextFinderAction};
 use objc2_foundation::NSString;
 
 const COMMAND: NSEventModifierFlags = NSEventModifierFlags::Command;
@@ -25,6 +25,16 @@ pub fn install(mtm: MainThreadMarker) {
         ("Edit", vec![
             item(mtm, "Copy", sel!(copy:), "c", COMMAND),
             item(mtm, "Select All", sel!(selectAll:), "a", COMMAND),
+            separator(mtm),
+            find(mtm, "Find\u{2026}", "f", COMMAND, NSTextFinderAction::ShowFindInterface),
+            find(mtm, "Find Next", "g", COMMAND, NSTextFinderAction::NextMatch),
+            find(mtm, "Find Previous", "g", COMMAND | SHIFT, NSTextFinderAction::PreviousMatch),
+        ]),
+        ("View", vec![
+            item(mtm, "Zoom In", sel!(zoomIn:), "=", COMMAND),
+            hidden(item(mtm, "Zoom In", sel!(zoomIn:), "+", COMMAND)),
+            item(mtm, "Zoom Out", sel!(zoomOut:), "-", COMMAND),
+            item(mtm, "Actual Size", sel!(zoomReset:), "0", COMMAND),
         ]),
         ("Window", vec![
             item(mtm, "Minimize", sel!(performMiniaturize:), "m", COMMAND),
@@ -62,6 +72,19 @@ fn item(
         )
     };
     item.setKeyEquivalentModifierMask(modifiers);
+    item
+}
+
+/// The find bar reads what to do from the tag of the menu item.
+fn find(
+    mtm: MainThreadMarker,
+    title: &str,
+    key: &str,
+    modifiers: NSEventModifierFlags,
+    action: NSTextFinderAction,
+) -> Retained<NSMenuItem> {
+    let item = item(mtm, title, sel!(findInFile:), key, modifiers);
+    item.setTag(action.0);
     item
 }
 

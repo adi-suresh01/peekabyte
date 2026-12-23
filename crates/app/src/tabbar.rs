@@ -13,7 +13,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-use crate::md_view::use_plain_color;
+use crate::page::use_plain_color;
 use crate::render::color;
 
 pub const HEIGHT: f64 = 35.0;

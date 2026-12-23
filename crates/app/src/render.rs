@@ -3,10 +3,11 @@
 //! Boxes, bars and rules are `NSTextBlock`s and tables are `NSTextTable`s, so
 //! macOS lays them out and draws them, and the text stays selectable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use mdview_core::doc::{Align, Block, BlockKind, Cell, Document, ListItem, Span, Style};
+use mdview_core::highlight::{TokenKind, highlight};
 use mdview_core::theme::{DARK_MODERN, Rgba};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -14,7 +15,7 @@ use objc2::{AnyThread, Message};
 use objc2_app_kit::{
     NSBackgroundColorAttributeName, NSBaselineOffsetAttributeName, NSColor, NSFont, NSFontAttributeName,
     NSFontDescriptorSymbolicTraits, NSFontWeight, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSForegroundColorAttributeName, NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
     NSStrikethroughStyleAttributeName, NSTextAlignment, NSTextBlock, NSTextBlockLayer, NSTextBlockValueType,
     NSTextBlockVerticalAlignment, NSTextTab, NSTextTable, NSTextTableBlock,
 };
@@ -34,13 +35,24 @@ const CELL_PADDING: f64 = 5.0;
 const SMALL_GAP: f64 = 0.7 * BODY_SIZE;
 const HEADING_SIZES: [f64; 6] = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85];
 
-pub struct RenderOptions {
+/// Starts the line of a list item, before the tab, marker and second tab.
+pub const MARKER_START: &str = "\u{200b}\t";
+/// Attribute on the line break that ends a table cell with another to its right.
+pub const CELL_END: &str = "MdviewCellEnd";
+/// Links that open and close a section start with this.
+pub const DETAILS_LINK: &str = "mdview-details:";
+
+pub struct RenderOptions<'a> {
     pub zoom: f64,
+    /// Source offsets of the `<details>` sections that are open.
+    pub open_details: &'a HashSet<usize>,
 }
 
 pub struct Rendered {
     pub text: Retained<NSMutableAttributedString>,
     pub blocks: Vec<BlockPlace>,
+    /// Where headings and footnotes are, by link name.
+    pub anchors: Vec<(String, usize)>,
 }
 
 /// Ties a top-level block in the text view to its markdown source.
@@ -56,10 +68,16 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
         zoom: options.zoom,
         fonts: HashMap::new(),
         colors: HashMap::new(),
+        anchors: Vec::new(),
+        in_footnotes: false,
+        open_details: options.open_details,
     };
     let mut places = Vec::with_capacity(doc.blocks.len());
-    r.blocks(&doc.blocks, &Place::default(), Some(&mut places));
-    Rendered { text: r.out, blocks: places }
+    let body = doc.footnotes.unwrap_or(doc.blocks.len());
+    r.blocks(&doc.blocks[..body], &Place::default(), Some(&mut places));
+    r.in_footnotes = true;
+    r.blocks(&doc.blocks[body..], &Place::default(), Some(&mut places));
+    Rendered { text: r.out, blocks: places, anchors: r.anchors }
 }
 
 pub fn color(c: Rgba) -> Retained<NSColor> {
@@ -98,16 +116,20 @@ enum Weight {
 
 const BODY: Look = Look { size: BODY_SIZE, line_height: LINE_HEIGHT, weight: Weight::Regular, align: Align::Left };
 
-struct Renderer {
+struct Renderer<'a> {
     out: Retained<NSMutableAttributedString>,
     /// Length of `out` in UTF-16 units.
     len: usize,
     zoom: f64,
     fonts: HashMap<(u64, Weight, bool, bool), Retained<NSFont>>,
     colors: HashMap<(u8, u8, u8, u8), Retained<NSColor>>,
+    anchors: Vec<(String, usize)>,
+    /// The next list is the footnotes, whose items links can point to.
+    in_footnotes: bool,
+    open_details: &'a HashSet<usize>,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     fn blocks(&mut self, blocks: &[Block], place: &Place, mut places: Option<&mut Vec<BlockPlace>>) {
         for (i, block) in blocks.iter().enumerate() {
             let start = self.len;
@@ -123,14 +145,18 @@ impl Renderer {
 
     fn block(&mut self, block: &Block, place: &Place) {
         match &block.kind {
-            BlockKind::Heading { level, text, .. } => self.heading(*level, text, place),
+            BlockKind::Heading { level, text, slug } => {
+                self.anchors.push((slug.clone(), self.len));
+                self.heading(*level, text, place);
+            }
             BlockKind::Paragraph { text, align } => self.paragraph(text, Look { align: *align, ..BODY }, place),
-            BlockKind::Code { text, .. } => self.code(text, place),
+            BlockKind::Code { lang, text } => self.code(lang.as_deref(), text, place),
             BlockKind::Quote(inner) => self.quote(inner, place),
             BlockKind::List { start, items } => self.list(*start, items, place),
             BlockKind::Table { align, header, rows } => self.table(align, header, rows, place),
             BlockKind::Rule => self.rule(place),
-            BlockKind::Frontmatter(_) | BlockKind::Details { .. } => {}
+            BlockKind::Frontmatter(rows) => self.frontmatter(rows, place),
+            BlockKind::Details { summary, body } => self.details(block.src.start, summary, body, place),
         }
     }
 
@@ -156,7 +182,7 @@ impl Renderer {
 
     fn marker(&mut self, place: &Place, look: Look) {
         if let Some(marker) = &place.marker {
-            let style = Span { text: format!("\t{marker}\t"), ..Span::default() };
+            let style = Span { text: format!("{MARKER_START}{marker}\t"), ..Span::default() };
             self.spans(&[style], look);
         }
     }
@@ -175,22 +201,32 @@ impl Renderer {
     }
 
     fn style(&mut self, start: usize, span: &Span, look: Look) {
-        let Style { bold, italic, strike, code, .. } = span.style;
+        let Style { bold, italic, strike, code, kbd, sub, sup } = span.style;
         let weight = if bold { Weight::Bold } else { look.weight };
-        let font = self.font(look.size, weight, italic, code);
+        let small = sub || sup;
+        let size = if small { look.size * 0.75 } else { look.size };
+        let font = self.font(size, weight, italic, code);
         let natural = font.ascender() - font.descender() + font.leading();
-        let lift = ((look.line_height * self.zoom - natural) / 2.0).max(0.0);
+        let mut lift = ((look.line_height * self.zoom - natural) / 2.0).max(0.0);
+        if small {
+            lift += look.size * self.zoom * if sup { 0.2 } else { -0.2 };
+        }
         self.set(start, unsafe { NSFontAttributeName }, &font);
         // Extra line height goes above the text, so lift it to the middle.
         self.set(start, unsafe { NSBaselineOffsetAttributeName }, &NSNumber::new_f64(lift));
-        let text_color = match (&span.link, code) {
-            (Some(_), _) => DARK_MODERN.link,
-            (None, true) => DARK_MODERN.inline_code_text,
-            (None, false) => DARK_MODERN.text,
+        let boxed = code || kbd;
+        let is_section = span.link.as_ref().is_some_and(|l| l.starts_with(DETAILS_LINK));
+        let text_color = match (&span.link, boxed) {
+            (Some(_), _) if !is_section => DARK_MODERN.link,
+            (_, true) => DARK_MODERN.inline_code_text,
+            (_, false) => DARK_MODERN.text,
         };
         let text_color = self.color(text_color);
         self.set(start, unsafe { NSForegroundColorAttributeName }, &text_color);
-        if code {
+        if let Some(link) = &span.link {
+            self.set(start, unsafe { NSLinkAttributeName }, &NSString::from_str(link));
+        }
+        if boxed {
             let background = self.color(DARK_MODERN.inline_code_bg);
             self.set(start, unsafe { NSBackgroundColorAttributeName }, &background);
         }
@@ -199,7 +235,7 @@ impl Renderer {
         }
     }
 
-    fn code(&mut self, text: &str, place: &Place) {
+    fn code(&mut self, lang: Option<&str>, text: &str, place: &Place) {
         let place = &self.lone_marker(place);
         let look_of_box = BoxLook {
             fill: Some(DARK_MODERN.code_bg),
@@ -219,8 +255,44 @@ impl Renderer {
         self.set(start, unsafe { NSFontAttributeName }, &font);
         let text_color = self.color(DARK_MODERN.text);
         self.set(start, unsafe { NSForegroundColorAttributeName }, &text_color);
+        if let Some(lang) = lang {
+            self.color_code(start, lang, text);
+        }
         // One box shared by every line; a box per line would be drawn per line.
         self.paragraph_style(start, look, &inside(place, frame));
+    }
+
+    fn color_code(&mut self, start: usize, lang: &str, text: &str) {
+        // Tokens count bytes and macOS counts UTF-16 units, so walk both together.
+        let (mut byte, mut unit) = (0, start);
+        for token in highlight(lang, text) {
+            unit += text[byte..token.range.start].encode_utf16().count();
+            let length = text[token.range.clone()].encode_utf16().count();
+            let c = self.color(token_color(token.kind));
+            let range = NSRange::new(unit, length);
+            unsafe { self.out.addAttribute_value_range(NSForegroundColorAttributeName, &c, range) };
+            unit += length;
+            byte = token.range.end;
+        }
+    }
+
+    fn details(&mut self, id: usize, summary: &[Span], body: &[Block], place: &Place) {
+        let is_open = self.open_details.contains(&id);
+        let link = format!("{DETAILS_LINK}{id}");
+        let arrow = if is_open { "\u{25be} " } else { "\u{25b8} " };
+        let mut line = vec![Span { text: arrow.to_owned(), ..Span::default() }];
+        line.extend_from_slice(summary);
+        if summary.is_empty() {
+            line.push(Span { text: "Details".to_owned(), ..Span::default() });
+        }
+        for span in line.iter_mut().filter(|s| s.link.is_none()) {
+            span.link = Some(link.clone());
+        }
+        if !is_open || body.is_empty() {
+            return self.paragraph(&line, BODY, place);
+        }
+        self.paragraph(&line, BODY, &Place { gap: SMALL_GAP, ..place.clone() });
+        self.blocks(body, &Place { marker: None, ..place.clone() }, None);
     }
 
     fn quote(&mut self, inner: &[Block], place: &Place) {
@@ -241,10 +313,16 @@ impl Renderer {
 
     fn list(&mut self, start: Option<u64>, items: &[ListItem], place: &Place) {
         let place = &self.lone_marker(place);
+        let named = std::mem::take(&mut self.in_footnotes);
         for (i, item) in items.iter().enumerate() {
-            let marker = match start {
-                Some(n) => format!("{}.", n + i as u64),
-                None => "\u{2022}".to_owned(),
+            if named {
+                self.anchors.push((format!("footnote-{}", i + 1), self.len));
+            }
+            let marker = match (item.task, start) {
+                (Some(true), _) => "\u{2611}".to_owned(),
+                (Some(false), _) => "\u{2610}".to_owned(),
+                (None, Some(n)) => format!("{}.", n + i as u64),
+                (None, None) => "\u{2022}".to_owned(),
             };
             let last = i + 1 == items.len();
             let text_gap = if item.loose { SMALL_GAP } else { 0.0 };
@@ -275,22 +353,19 @@ impl Renderer {
     fn table(&mut self, align: &[Align], header: &[Cell], rows: &[Vec<Cell>], place: &Place) {
         let place = &self.lone_marker(place);
         let table = NSTextTable::new();
-        table.setNumberOfColumns(header.len());
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(header.len());
+        table.setNumberOfColumns(columns);
         // Merged borders make macOS crash when the table sits inside another box.
         // Cells only draw the line below them, so there is nothing to merge.
         table.setCollapsesBorders(false);
         self.width(&table, place.gap, NSTextBlockLayer::Margin, NSRectEdge::MaxY);
         self.width(&table, place.indent, NSTextBlockLayer::Margin, NSRectEdge::MinX);
-        for (r, cells) in std::iter::once(header).chain(rows.iter().map(Vec::as_slice)).enumerate() {
-            for (c, cell) in cells.iter().enumerate() {
-                let frame = NSTextTableBlock::initWithTable_startingRow_rowSpan_startingColumn_columnSpan(
-                    NSTextTableBlock::alloc(),
-                    &table,
-                    r as isize,
-                    1,
-                    c as isize,
-                    1,
-                );
+        let header = Some(header).filter(|h| !h.is_empty());
+        let last = rows.len() - usize::from(header.is_none() && !rows.is_empty());
+        for (r, cells) in header.into_iter().chain(rows.iter().map(Vec::as_slice)).enumerate() {
+            for c in 0..columns {
+                let cell = cells.get(c).map_or(&[][..], Vec::as_slice);
+                let frame = new_cell(&table, r, c);
                 for edge in [NSRectEdge::MinX, NSRectEdge::MaxX] {
                     self.width(&frame, 10.0, NSTextBlockLayer::Padding, edge);
                 }
@@ -298,16 +373,49 @@ impl Renderer {
                     self.width(&frame, CELL_PADDING, NSTextBlockLayer::Padding, edge);
                 }
                 frame.setVerticalAlignment(NSTextBlockVerticalAlignment::MiddleAlignment);
-                if r == 0 {
+                let is_header = r == 0 && header.is_some();
+                if is_header {
                     self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_header_rule);
-                } else if r < rows.len() {
+                } else if r < last {
                     self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_row_rule);
                 }
-                let weight = if r == 0 { Weight::Bold } else { Weight::Regular };
+                let weight = if is_header { Weight::Bold } else { Weight::Regular };
                 let look = Look { weight, align: align.get(c).copied().unwrap_or_default(), ..BODY };
                 let mut boxes = place.boxes.clone();
                 boxes.push(frame.into_super());
-                self.paragraph(cell, look, &Place { boxes, ..Place::default() });
+                self.cell(cell, look, boxes, c + 1 == columns);
+            }
+        }
+    }
+
+    fn cell(&mut self, text: &[Span], look: Look, boxes: Vec<Retained<NSTextBlock>>, last: bool) {
+        self.paragraph(text, look, &Place { boxes, ..Place::default() });
+        if !last {
+            self.set(self.len - 1, &NSString::from_str(CELL_END), &NSNumber::new_bool(true));
+        }
+    }
+
+    fn frontmatter(&mut self, rows: &[(String, String)], place: &Place) {
+        let table = NSTextTable::new();
+        table.setNumberOfColumns(2);
+        self.width(&table, place.gap, NSTextBlockLayer::Margin, NSRectEdge::MaxY);
+        for (r, (key, value)) in rows.iter().enumerate() {
+            for (c, text) in [key, value].into_iter().enumerate() {
+                let frame = new_cell(&table, r, c);
+                for edge in EDGES {
+                    let across = matches!(edge, NSRectEdge::MinX | NSRectEdge::MaxX);
+                    self.width(&frame, if across { 13.0 } else { 6.0 }, NSTextBlockLayer::Padding, edge);
+                    // Cells touch, so each line is drawn by only one of them.
+                    let shared = (edge == NSRectEdge::MinX && c > 0) || (edge == NSRectEdge::MinY && r > 0);
+                    if !shared {
+                        self.border(&frame, edge, 1.0, DARK_MODERN.code_border);
+                    }
+                }
+                let weight = if c == 0 { Weight::Semibold } else { Weight::Regular };
+                let span = Span { text: text.clone(), ..Span::default() };
+                let mut boxes = place.boxes.clone();
+                boxes.push(frame.into_super());
+                self.cell(&[span], Look { weight, ..BODY }, boxes, c == 1);
             }
         }
     }
@@ -406,7 +514,7 @@ impl Place {
             BlockKind::Heading { .. } | BlockKind::Quote(_) | BlockKind::Frontmatter(_) => PARAGRAPH_GAP,
             BlockKind::Code { .. } => BODY_SIZE,
             BlockKind::List { .. } | BlockKind::Table { .. } => SMALL_GAP,
-            BlockKind::Details { .. } => 0.0,
+            BlockKind::Details { .. } => SMALL_GAP,
             BlockKind::Rule => 0.5 * BODY_SIZE,
         }
     }
@@ -434,6 +542,31 @@ fn overhang(blocks: &[Block], end: End) -> f64 {
             items.last().map_or(0.0, |i| overhang(&i.blocks, end))
         }
         _ => 0.0,
+    }
+}
+
+fn new_cell(table: &NSTextTable, row: usize, column: usize) -> Retained<NSTextTableBlock> {
+    NSTextTableBlock::initWithTable_startingRow_rowSpan_startingColumn_columnSpan(
+        NSTextTableBlock::alloc(),
+        table,
+        row as isize,
+        1,
+        column as isize,
+        1,
+    )
+}
+
+fn token_color(kind: TokenKind) -> Rgba {
+    let c = &DARK_MODERN.code;
+    match kind {
+        TokenKind::Comment => c.comment,
+        TokenKind::String => c.string,
+        TokenKind::Number => c.number,
+        TokenKind::Keyword => c.keyword,
+        TokenKind::Control => c.control,
+        TokenKind::Function => c.function,
+        TokenKind::Type => c.type_,
+        TokenKind::Variable => c.variable,
     }
 }
 

@@ -1,6 +1,7 @@
 //! One window: sidebar on the left, content on the right.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use mdview_core::markdown;
 use mdview_core::tabs::{Tab, TabId, Tabs};
 use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSBox,
@@ -17,19 +19,21 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::md_view::MdView;
-use crate::render::{RenderOptions, color, render};
+use crate::render::{DETAILS_LINK, RenderOptions, color, render};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 
 const SIDEBAR_WIDTH: f64 = 260.0;
 
 pub struct Window {
     ns: Retained<NSWindow>,
-    split: Retained<NSSplitView>,
     bar: Retained<TabBar>,
     md: MdView,
     tabs: RefCell<Tabs>,
     /// The tab whose content is in the view.
     shown: Cell<Option<TabId>>,
+    /// Sections opened in the shown tab, by source offset.
+    open_details: RefCell<HashSet<usize>>,
+    zoom: Cell<f64>,
     open_time: Cell<Duration>,
 }
 
@@ -79,11 +83,12 @@ impl Window {
 
         let window = Rc::new(Self {
             ns,
-            split,
             bar,
             md,
             tabs: RefCell::default(),
             shown: Cell::default(),
+            open_details: RefCell::default(),
+            zoom: Cell::new(1.0),
             open_time: Cell::default(),
         });
         let weak = Rc::downgrade(&window);
@@ -95,6 +100,12 @@ impl Window {
                 TabEvent::Close(id) => return window.close(id),
             }
             window.refresh();
+        });
+        let weak = Rc::downgrade(&window);
+        window.md.page().on_link(move |link| {
+            if let Some(window) = weak.upgrade() {
+                window.follow(link);
+            }
         });
         window
     }
@@ -149,15 +160,15 @@ impl Window {
 
     /// Makes the view and the tab strip match `tabs`.
     fn refresh(&self) {
-        let active = self.tabs.borrow().active().map(|t| (t.id, t.path.clone()));
-        if active.as_ref().map(|a| a.0) != self.shown.get() {
+        let active = self.tabs.borrow().active().map(|t| t.id);
+        if active != self.shown.get() {
             self.remember_place();
             // The old content goes first, so two documents are never held at once.
             self.md.clear();
-            self.shown.set(active.as_ref().map(|a| a.0));
-            if let Some((_, path)) = &active {
-                self.load(path);
-            }
+            self.open_details.borrow_mut().clear();
+            self.shown.set(active);
+            self.load();
+            self.md.scroll_to_anchor(self.tabs.borrow().active().map_or(0, |t| t.anchor));
         }
         let tabs = self.tabs.borrow();
         let label = |t: &Tab| {
@@ -167,12 +178,42 @@ impl Window {
         self.bar.set_labels(tabs.iter().map(label).collect());
     }
 
-    fn load(&self, path: &Path) {
+    /// Reads and renders the active tab's file.
+    fn load(&self) {
+        let Some(path) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
         let Ok(bytes) = std::fs::read(path) else { return };
         let doc = markdown::parse(&String::from_utf8_lossy(&bytes));
-        self.md.show(render(&doc, &RenderOptions { zoom: 1.0 }));
-        let anchor = self.tabs.borrow().active().map_or(0, |t| t.anchor);
-        self.md.scroll_to_anchor(anchor);
+        let open_details = &self.open_details.borrow();
+        self.md.show(render(&doc, &RenderOptions { zoom: self.zoom.get(), open_details }));
+    }
+
+    pub fn set_zoom(&self, zoom: f64) {
+        if self.zoom.replace(zoom) != zoom {
+            let anchor = self.md.anchor();
+            self.load();
+            self.md.scroll_to_anchor(anchor);
+        }
+    }
+
+    /// Passes a find command to the page, wherever the keyboard focus is.
+    pub fn find(&self, sender: Option<&AnyObject>) {
+        self.ns.makeFirstResponder(Some(self.md.page()));
+        unsafe { self.md.page().performTextFinderAction(sender) };
+    }
+
+    fn follow(&self, link: &str) {
+        if let Some(id) = link.strip_prefix(DETAILS_LINK).and_then(|id| id.parse().ok()) {
+            let mut open = self.open_details.borrow_mut();
+            if !open.remove(&id) {
+                open.insert(id);
+            }
+            drop(open);
+            let y = self.md.scroll_y();
+            self.load();
+            self.md.set_scroll_y(y);
+        } else if let Some(name) = link.strip_prefix('#') {
+            self.md.scroll_to_name(name);
+        }
     }
 
     #[cfg(feature = "drive")]
@@ -188,8 +229,18 @@ impl Window {
     }
 
     #[cfg(feature = "drive")]
+    pub fn md(&self) -> &MdView {
+        &self.md
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn resize(&self, width: f64, height: f64) {
+        self.ns.setContentSize(NSSize::new(width, height));
+    }
+
+    #[cfg(feature = "drive")]
     pub fn frame_view(&self) -> Option<Retained<NSView>> {
-        unsafe { self.split.superview() }
+        unsafe { self.ns.contentView()?.superview() }
     }
 
     #[cfg(feature = "drive")]
@@ -201,7 +252,10 @@ impl Window {
             "active": tabs.active().map(|t| t.path.clone()),
             "anchor": self.md.anchor(),
             "text": self.md.text(),
-            "height": self.md.view_height(),
+            "height": self.md.height(),
+            "scroll": self.md.scroll_y(),
+            "finding": self.md.is_finding(),
+            "zoom": self.zoom.get(),
             "open_ms": self.open_time.get().as_millis() as u64,
         })
     }

@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use objc2::{DefinedClass, MainThreadOnly, sel};
-use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSView};
-use objc2_foundation::{NSDictionary, NSTimer};
+use objc2_app_kit::{
+    NSApplication, NSBitmapImageFileType, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSTextFinderAction, NSView,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSTimer};
 
 use crate::AppDelegate;
 
@@ -15,13 +17,14 @@ pub struct Driver {
     commands: VecDeque<String>,
     resume_at: Option<Instant>,
     pause_until: Option<PathBuf>,
+    clipboard: Option<String>,
 }
 
 pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("MDVIEW_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("MDVIEW_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None });
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
             0.01,
@@ -62,12 +65,36 @@ fn run(app: &AppDelegate, command: &str, arg: &str) {
         "open" | "open-temp" => {
             window.open(Path::new(arg), command == "open-temp");
             let state = app.ivars();
-            state.first_shown.get_or_init(|| state.started.get().expect("set at launch").elapsed());
+            state.first_shown.get_or_init(|| state.started.elapsed());
         }
         "activate" => window.activate_path(Path::new(arg)),
         "close" => window.close_tab(),
         "reopen" => window.reopen_tab(),
         "scroll-to" => window.scroll_to(arg.parse().expect("scroll-to takes a source offset")),
+        "click-link" => window.md().click_link(arg.parse().expect("click-link takes a number")),
+        "copy-all" => {
+            // A pasteboard of its own, so tests never touch the real clipboard.
+            let page = window.md().page();
+            unsafe { page.selectAll(None) };
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            page.writeSelectionToPasteboard_types(&board, &NSArray::new());
+            let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+            set(&|d| d.clipboard = text.clone());
+        }
+        "find" => {
+            let item = NSMenuItem::new(app.mtm());
+            item.setTag(NSTextFinderAction::ShowFindInterface.0);
+            window.find(Some(&item));
+        }
+        "zoom" => app.zoom(match arg {
+            "in" => Some(1),
+            "out" => Some(-1),
+            _ => None,
+        }),
+        "resize" => {
+            let (width, height) = arg.split_once(' ').expect("resize takes a width and a height");
+            window.resize(width.parse().expect("a number"), height.parse().expect("a number"));
+        }
         "wait" => {
             let ms = arg.parse().expect("wait takes milliseconds");
             set(&|d| d.resume_at = Some(Instant::now() + Duration::from_millis(ms)));
@@ -76,6 +103,7 @@ fn run(app: &AppDelegate, command: &str, arg: &str) {
         "shot" => shot(&window.frame_view().expect("window has a frame"), Path::new(arg)),
         "state" => {
             let mut state = window.state();
+            state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
             state["launch_ms"] = app.ivars().first_shown.get().map(|t| t.as_millis() as u64).into();
             // Written under another name first, so a waiting script never reads half a file.
             let partial = format!("{arg}.partial");

@@ -5,6 +5,8 @@ use std::ops::Range;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub blocks: Vec<Block>,
+    /// Which block is the list of footnotes. Links to them are `#footnote-1` and up.
+    pub footnotes: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
