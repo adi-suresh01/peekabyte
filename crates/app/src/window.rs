@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -19,7 +20,9 @@ use mdview_core::theme::DARK_MODERN;
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, Message, sel};
+#[cfg(feature = "drive")]
+use objc2::Message;
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
      NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
@@ -458,6 +461,9 @@ impl Window {
             return;
         }
         match kind_of(path) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                return self.notify(&format!("No permission to read {}", file_name(path)), None);
+            }
             Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
             Ok(FileKind::External) => return self.open_outside(&file_url(path)),
             Ok(FileKind::Blocked) => return self.notify("Mdview can't show this file", Some(path)),

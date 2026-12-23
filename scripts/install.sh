@@ -1,0 +1,47 @@
+#!/bin/bash
+# Builds Mdview and installs it for the current user:
+#   ~/Applications/Mdview.app
+#   ~/.local/bin/md            opens files and folders in the app
+# Run it again to update. Replaces only what it installed itself.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+app=$HOME/Applications/Mdview.app
+command=$HOME/.local/bin/md
+mark="# Installed by Mdview."
+
+if [ -e "$app" ] && [ "$(defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)" != local.mdview ]; then
+  echo "$app is a different app. Move it away first."; exit 1
+fi
+if [ -e "$command" ] && ! grep -qF "$mark" "$command"; then
+  echo "$command is a different command. Move it away first."; exit 1
+fi
+
+cargo build --release -p mdview
+
+# Put together elsewhere, so a failure leaves the installed app as it was.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+new=$tmp/Mdview.app
+mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
+cp crates/app/Info.plist "$new/Contents/Info.plist"
+cp crates/app/icon.icns "$new/Contents/Resources/icon.icns"
+cp target/release/mdview "$new/Contents/MacOS/mdview"
+codesign --force --sign - "$new"
+
+mkdir -p "$(dirname "$app")" "$(dirname "$command")"
+[ ! -e "$app" ] || mv "$app" "$tmp/old.app"
+mv "$new" "$app"
+cat > "$command" <<'MD'
+#!/bin/sh
+# Installed by Mdview.
+exec open -a "$HOME/Applications/Mdview.app" "$@"
+MD
+chmod +x "$command"
+
+echo "Installed $app ($(du -sh "$app" | cut -f1 | tr -d ' '))"
+echo "Installed $command"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "To use the md command, add ~/.local/bin to your PATH." ;;
+esac

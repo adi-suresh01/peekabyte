@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBezierPath, NSControl, NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont,
     NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, ns_string};
 
 use crate::render::color;
 use crate::tabbar::draw_text;
@@ -233,7 +233,7 @@ impl QuickOpen {
     pub fn answer(&self, query: Option<&str>) {
         let field = self.ivars().field.get().expect("made in show");
         if let Some(query) = query {
-            field.setStringValue(&NSString::from_str(query));
+            field.setStringValue(&objc2_foundation::NSString::from_str(query));
             self.search();
             self.open(self.ivars().chosen.get());
         } else {

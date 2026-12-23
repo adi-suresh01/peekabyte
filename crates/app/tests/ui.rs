@@ -790,3 +790,11 @@ fn several_windows_come_back() {
     let folders: Vec<_> = s["windows"].as_array().unwrap().iter().map(|w| (w["tabs"].as_u64(), w["dirty"].as_bool())).collect();
     assert_eq!(folders, [(Some(1), Some(false)), (Some(1), Some(true))]);
 }
+
+#[test]
+fn a_file_without_permission_says_so() {
+    let folder = Folder::new(&[("a.md", "a")]);
+    std::fs::set_permissions(folder.path("a.md"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let s = folder.drive("open a.md");
+    assert_eq!((names(&s).len(), s["notice"].as_str()), (0, Some("No permission to read a.md")));
+}
