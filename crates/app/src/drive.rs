@@ -55,10 +55,10 @@ pub fn tick(app: &AppDelegate, timer: &NSTimer) {
         }
     };
     let (command, arg) = line.split_once(' ').unwrap_or((&line, ""));
-    run(app, command, arg);
+    run(app, &line, command, arg);
 }
 
-fn run(app: &AppDelegate, command: &str, arg: &str) {
+fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
     let window = app.front().expect("a window is open");
     let set = |f: &dyn Fn(&mut Driver)| f(app.ivars().driver.borrow_mut().as_mut().expect("driver is running"));
     match command {
@@ -85,6 +85,11 @@ fn run(app: &AppDelegate, command: &str, arg: &str) {
             let item = NSMenuItem::new(app.mtm());
             item.setTag(NSTextFinderAction::ShowFindInterface.0);
             window.find(Some(&item));
+        }
+        "wait-images" => {
+            if !window.images().is_idle() {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            }
         }
         "zoom" => app.zoom(match arg {
             "in" => Some(1),

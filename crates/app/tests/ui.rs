@@ -3,6 +3,7 @@
 //! `cargo test -p mdview --features drive`
 #![cfg(feature = "drive")]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -25,6 +26,14 @@ impl Folder {
             std::fs::write(path, text).unwrap();
         }
         Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn make_executable(&self, name: &str) {
+        std::fs::set_permissions(self.path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// Runs `script` in this folder and returns the state at the end.
@@ -214,4 +223,98 @@ fn tables_fit_their_content_and_never_pass_the_page_edge() {
         assert!(tables[3].0 == 15.0 && tables[3].1 > page - 22.0 && tables[3].1 <= page - 16.0, "in a quote: {tables:?}");
     }
     assert!(edges("open f.md").0[0].1 < 120.0);
+}
+
+const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='2000' height='1000'><rect width='2000' height='1000' fill='#ff0000'/></svg>";
+
+#[test]
+fn images_show_and_missing_ones_show_their_description() {
+    let page = "![big](a.svg)\n\n![gone away](no.png)\n\n![broken](b.png)\n\n![plain](http://a.com/x.png)\n\nend";
+    let folder = Folder::new(&[("a.md", page), ("a.svg", SVG), ("b.png", "not an image")]);
+    let s = folder.drive("open a.md\nwait-images");
+    let text = s["text"].as_str().unwrap();
+    for words in ["gone away", "broken", "plain"] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    assert!(!text.contains("big"), "{text}");
+    assert_eq!((s["images"]["shown"].as_u64(), s["images"]["failed"].as_u64()), (Some(1), Some(0)));
+    // Twice as wide as high, and as wide as the page.
+    let height = s["page_width"].as_f64().unwrap() / 2.0;
+    let text_height = s["text_height"].as_f64().unwrap();
+    assert!((height + 150.0..height + 200.0).contains(&text_height), "{text_height} with an image {height} high");
+}
+
+#[test]
+fn images_stay_inside_lists_quotes_and_tables() {
+    let page = "- a\n\n  ![x](a.svg)\n\n> ![x](a.svg)\n\n| a | b |\n|---|---|\n| ![x](a.svg) | text |";
+    let folder = Folder::new(&[("a.md", page), ("a.svg", SVG)]);
+    let s = folder.drive("open a.md\nwait-images");
+    let page = s["page_width"].as_f64().unwrap();
+    let edges: Vec<(f64, f64)> = serde_json::from_value(s["image_edges"].clone()).unwrap();
+    assert_eq!(edges.len(), 3);
+    assert!(edges.iter().all(|e| e.1 <= page + 0.5), "page {page}: {edges:?}");
+    assert_eq!((edges[0].0, edges[1].0), (40.0, 15.0));
+}
+
+#[test]
+fn image_width_is_respected() {
+    let folder = Folder::new(&[("a.md", "<img src=\"a.svg\" width=\"200\">"), ("a.svg", SVG)]);
+    let s = folder.drive("open a.md\nwait-images");
+    assert_eq!(s["image_edges"], serde_json::json!([[0.0, 200.0]]));
+}
+
+#[test]
+fn hidden_pages_hold_no_images() {
+    let folder = Folder::new(&[("a.md", "![x](a.svg)"), ("b.md", "b"), ("a.svg", SVG)]);
+    let s = folder.drive("open a.md\nwait-images\nopen b.md");
+    assert_eq!(s["images"]["shown"], 0);
+}
+
+#[test]
+fn links_to_files_open_as_tabs() {
+    let folder = Folder::new(&[("a.md", "[b](sub/b%20c.md#two) [m](sub/b%20c)"), ("sub/b c.md", &format!("# One\n\n{}# Two\n\n{}", "x\n\n".repeat(200), "x\n\n".repeat(200)))]);
+    let s = folder.drive("open a.md\nclick-link 0");
+    assert!(s["active"].as_str().unwrap().ends_with("sub/b c.md"), "{s}");
+    assert!(s["scroll"].as_f64().unwrap() > 1000.0, "{s}");
+    let s = folder.drive("open a.md\nclick-link 1");
+    assert!(s["active"].as_str().unwrap().ends_with("sub/b c.md"), "the ending may be left out: {s}");
+}
+
+#[test]
+fn links_never_run_programs() {
+    let page = "[run](run.command) [tool](tool) [app](X.app) [gone](gone.md) [doc](a.pdf) [web](https://a.com) [js](javascript:x)";
+    let folder = Folder::new(&[("a.md", page), ("run.command", "#!/bin/sh\ntouch ran\n"), ("tool", "\0\0"), ("X.app/x", ""), ("a.pdf", "%PDF")]);
+    folder.make_executable("run.command");
+    folder.make_executable("tool");
+    let click = |n: usize| folder.drive(&format!("open a.md\nclick-link {n}\nwait 200"));
+    let script = click(0);
+    assert!(script["active"].as_str().unwrap().ends_with("run.command"));
+    assert!(script["text"].as_str().unwrap().contains("touch ran"), "shown as text: {script}");
+    for n in [1, 2] {
+        let s = click(n);
+        assert_eq!(s["notice"], "Mdview can't show this file", "{s}");
+        assert_eq!((s["tabs"].as_array().unwrap().len(), s["opened_outside"].as_array().unwrap().len()), (1, 0));
+    }
+    let gone = click(3);
+    assert!(gone["notice"].as_str().unwrap().starts_with("Not found: "), "{gone}");
+    assert_eq!(gone["tabs"].as_array().unwrap().len(), 1);
+    // The test build records what it would have opened, and opens nothing.
+    assert!(click(4)["opened_outside"][0].as_str().unwrap().ends_with("a.pdf"));
+    assert_eq!(click(5)["opened_outside"][0], "https://a.com");
+    assert_eq!(click(6)["opened_outside"].as_array().unwrap().len(), 0);
+    assert!(!folder.path("ran").exists());
+}
+
+#[test]
+fn image_tabs_fit_zoom_and_drop_their_pixels() {
+    let folder = Folder::new(&[("a.svg", SVG), ("b.md", "b")]);
+    let s = folder.drive("open a.svg\nwait-images");
+    let fit = s["image_zoom"].as_f64().unwrap();
+    assert!(fit > 0.2 && fit < 1.0, "{s}");
+    let s = folder.drive("open a.svg\nwait-images\nzoom in\nwait-images");
+    assert!(s["image_zoom"].as_f64().unwrap() > fit);
+    let s = folder.drive("open a.svg\nwait-images\nzoom in\nzoom reset\nwait-images");
+    assert_eq!(s["image_zoom"].as_f64().unwrap(), fit);
+    let s = folder.drive("open a.svg\nwait-images\nopen b.md");
+    assert_eq!((s["images"]["shown"].as_u64(), s["text"].as_str()), (Some(0), Some("b\n")));
 }

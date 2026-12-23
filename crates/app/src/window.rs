@@ -1,11 +1,14 @@
 //! One window: sidebar on the left, content on the right.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use mdview_core::doc::Document;
+use mdview_core::highlight::lang_for_path;
+use mdview_core::kind::{FileKind, Target, resolve_link};
 use mdview_core::markdown;
 use mdview_core::tabs::{Tab, TabId, Tabs};
 use mdview_core::theme::DARK_MODERN;
@@ -14,13 +17,19 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSBox,
-    NSBoxType, NSColor, NSSplitView, NSSplitViewDividerStyle, NSTitlePosition, NSView, NSWindow, NSWindowStyleMask,
+    NSBoxType, NSColor, NSSplitView, NSSplitViewDividerStyle, NSTitlePosition, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
+use crate::decode::file_url;
+use crate::files::kind_of;
+use crate::image_view::ImageView;
+#[cfg(feature = "drive")]
+use crate::images::Images;
 use crate::md_view::MdView;
-use crate::render::{DETAILS_LINK, RenderOptions, color, render};
+use crate::render::{DETAILS_LINK, RenderOptions, color, render, render_text};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
+use crate::toast::Toast;
 
 const SIDEBAR_WIDTH: f64 = 260.0;
 
@@ -28,12 +37,17 @@ pub struct Window {
     ns: Retained<NSWindow>,
     bar: Retained<TabBar>,
     md: MdView,
+    /// Made when the first image is opened.
+    image: OnceCell<Retained<ImageView>>,
+    toast: Toast,
     tabs: RefCell<Tabs>,
     /// The tab whose content is in the view.
     shown: Cell<Option<TabId>>,
     /// Sections opened in the shown tab, by source offset.
     open_details: RefCell<HashSet<usize>>,
     zoom: Cell<f64>,
+    #[cfg(feature = "drive")]
+    opened_outside: RefCell<Vec<String>>,
     open_time: Cell<Duration>,
 }
 
@@ -85,10 +99,14 @@ impl Window {
             ns,
             bar,
             md,
+            image: OnceCell::new(),
+            toast: Toast::default(),
             tabs: RefCell::default(),
             shown: Cell::default(),
             open_details: RefCell::default(),
             zoom: Cell::new(1.0),
+            #[cfg(feature = "drive")]
+            opened_outside: RefCell::default(),
             open_time: Cell::default(),
         });
         let weak = Rc::downgrade(&window);
@@ -107,6 +125,12 @@ impl Window {
                 window.follow(link);
             }
         });
+        let weak = Rc::downgrade(&window);
+        window.md.images().on_arrival(move || {
+            if let Some(window) = weak.upgrade() {
+                window.reload();
+            }
+        });
         window
     }
 
@@ -118,8 +142,17 @@ impl Window {
         self.ns.isKeyWindow()
     }
 
+    /// Opens a file in the way that suits it: as a tab, or in its own app.
     pub fn open(&self, path: &Path, temporary: bool) {
         let started = Instant::now();
+        let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        match kind_of(path) {
+            Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
+            Ok(FileKind::External) => return self.open_outside(&file_url(path)),
+            Ok(FileKind::Blocked) => return self.notify("Mdview can't show this file", Some(path)),
+            Ok(FileKind::Markdown | FileKind::Image | FileKind::Text) => {}
+        }
+        self.toast.hide();
         self.tabs.borrow_mut().open(path, temporary);
         self.refresh();
         self.ns.displayIfNeeded();
@@ -165,6 +198,9 @@ impl Window {
             self.remember_place();
             // The old content goes first, so two documents are never held at once.
             self.md.clear();
+            if let Some(image) = self.image.get() {
+                image.clear();
+            }
             self.open_details.borrow_mut().clear();
             self.shown.set(active);
             self.load();
@@ -181,18 +217,95 @@ impl Window {
     /// Reads and renders the active tab's file.
     fn load(&self) {
         let Some(path) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let doc = markdown::parse(&String::from_utf8_lossy(&bytes));
-        let open_details = &self.open_details.borrow();
-        self.md.show(render(&doc, &RenderOptions { zoom: self.zoom.get(), open_details }));
+        let kind = kind_of(&path);
+        let is_image = matches!(kind, Ok(FileKind::Image)) && self.image_view().show(&path);
+        if let Some(image) = self.image.get() {
+            image.setHidden(!is_image);
+        }
+        self.md.view().setHidden(is_image);
+        if is_image {
+            return;
+        }
+        let options = RenderOptions {
+            zoom: self.zoom.get(),
+            open_details: &self.open_details.borrow(),
+            base_dir: path.parent().unwrap_or(Path::new("/")),
+            images: self.md.images(),
+        };
+        let doc = match (kind, std::fs::read(&path)) {
+            (Ok(FileKind::Markdown), Ok(bytes)) => markdown::parse(&String::from_utf8_lossy(&bytes)),
+            (Ok(FileKind::Text), Ok(bytes)) => {
+                let text = String::from_utf8_lossy(&bytes);
+                return self.md.show(render_text(&text, lang_for_path(&path), &options));
+            }
+            (Ok(_), Ok(_)) => Document::message("Mdview can't show this file."),
+            _ => Document::message("This file can't be read."),
+        };
+        self.md.show(render(&doc, &options));
+    }
+
+    /// Renders the shown tab again and stays at the same place.
+    fn reload(&self) {
+        let anchor = self.md.anchor();
+        self.load();
+        self.md.scroll_to_anchor(anchor);
+    }
+
+    fn image_view(&self) -> &ImageView {
+        self.image.get_or_init(|| {
+            let page = self.md.view();
+            let view = ImageView::new(self.ns.mtm(), page.frame());
+            view.setAutoresizingMask(page.autoresizingMask());
+            if let Some(content) = unsafe { page.superview() } {
+                content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Above, Some(page));
+            }
+            view
+        })
+    }
+
+    /// The image on screen, if the shown tab is one.
+    fn shown_image(&self) -> Option<&ImageView> {
+        self.image.get().map(|i| &**i).filter(|i| !i.isHidden())
+    }
+
+    /// Zooms the image on screen by `steps`, or fits it again. Returns false if
+    /// there is no image.
+    pub fn zoom_image(&self, steps: Option<i32>) -> bool {
+        let Some(image) = self.shown_image() else { return false };
+        match steps {
+            Some(steps) => image.step_zoom(steps),
+            None => image.fit(),
+        }
+        true
     }
 
     pub fn set_zoom(&self, zoom: f64) {
-        if self.zoom.replace(zoom) != zoom {
-            let anchor = self.md.anchor();
-            self.load();
-            self.md.scroll_to_anchor(anchor);
+        if self.zoom.replace(zoom) != zoom && self.shown_image().is_none() {
+            self.reload();
         }
+    }
+
+    fn notify(&self, message: &str, file: Option<&Path>) {
+        if let Some(content) = unsafe { self.md.view().superview() } {
+            self.toast.show(self.ns.mtm(), &content, message, file);
+        }
+    }
+
+    /// Shows the file that the message on screen is about in Finder.
+    pub fn reveal_file(&self) {
+        if let Some(path) = self.toast.file() {
+            NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[file_url(&path)]));
+        }
+        self.toast.hide();
+    }
+
+    /// Hands an address to its default app. Only documents, media and web
+    /// addresses may get here.
+    fn open_outside(&self, url: &NSURL) {
+        #[cfg(feature = "drive")]
+        self.opened_outside.borrow_mut().extend(url.absoluteString().map(|s| s.to_string()));
+        #[cfg(not(feature = "drive"))]
+        NSWorkspace::sharedWorkspace().openURL(url);
     }
 
     /// Passes a find command to the page, wherever the keyboard focus is.
@@ -211,16 +324,43 @@ impl Window {
             let y = self.md.scroll_y();
             self.load();
             self.md.set_scroll_y(y);
-        } else if let Some(name) = link.strip_prefix('#') {
-            self.md.scroll_to_name(name);
+            return;
+        }
+        let Some(from) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
+        match resolve_link(link, from.parent().unwrap_or(Path::new("/"))) {
+            Target::Heading(name) => self.md.scroll_to_name(&name),
+            Target::Web(url) => {
+                if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
+                    self.open_outside(&url);
+                }
+            }
+            Target::File { mut path, heading } => {
+                // Notes often link to each other without the ending.
+                if path.extension().is_none() && !path.exists() && path.with_extension("md").exists() {
+                    path.set_extension("md");
+                }
+                self.open(&path, false);
+                let is_shown = self.tabs.borrow().active().is_some_and(|t| t.path == path);
+                if let Some(heading) = heading.filter(|_| is_shown) {
+                    self.md.scroll_to_name(&heading);
+                }
+            }
+            Target::Ignored => {}
         }
     }
 
     #[cfg(feature = "drive")]
     pub fn activate_path(&self, path: &Path) {
+        let path = std::path::absolute(path).expect("a path");
         let id = self.tabs.borrow().iter().find(|t| t.path == path).expect("the tab is open").id;
         self.tabs.borrow_mut().activate(id);
         self.refresh();
+    }
+
+    /// The images on screen: those of the page, or the one that fills the tab.
+    #[cfg(feature = "drive")]
+    pub fn images(&self) -> &Images {
+        self.shown_image().map_or(self.md.images(), ImageView::images)
     }
 
     #[cfg(feature = "drive")]
@@ -247,6 +387,7 @@ impl Window {
     pub fn state(&self) -> serde_json::Value {
         let tabs = self.tabs.borrow();
         let tab = |t: &Tab| serde_json::json!({ "path": t.path, "temporary": t.temporary });
+        let images = self.images().counts();
         serde_json::json!({
             "tabs": tabs.iter().map(tab).collect::<Vec<_>>(),
             "active": tabs.active().map(|t| t.path.clone()),
@@ -259,6 +400,11 @@ impl Window {
             "scroll": self.md.scroll_y(),
             "finding": self.md.is_finding(),
             "zoom": self.zoom.get(),
+            "notice": self.toast.message(),
+            "opened_outside": *self.opened_outside.borrow(),
+            "image_edges": self.md.image_edges(),
+            "image_zoom": self.shown_image().map(ImageView::zoom),
+            "images": { "shown": images.0, "failed": images.1 },
             "open_ms": self.open_time.get().as_millis() as u64,
         })
     }

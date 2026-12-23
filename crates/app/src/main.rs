@@ -1,13 +1,19 @@
 //! Mdview: a lightweight markdown viewer for macOS.
 
+mod decode;
+mod download;
 #[cfg(feature = "drive")]
 mod drive;
+mod files;
+mod image_view;
+mod images;
 mod md_view;
 mod menu;
 mod page;
 mod render;
 mod tabbar;
 mod text_box;
+mod toast;
 mod window;
 
 #[cfg(feature = "drive")]
@@ -91,6 +97,11 @@ define_class!(
             self.zoom(None);
         }
 
+        #[unsafe(method(revealFile:))]
+        fn reveal_file(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::reveal_file);
+        }
+
         #[unsafe(method(nextTab:))]
         fn next_tab(&self, _: Option<&AnyObject>) {
             self.with_front(|w| w.step_tab(1));
@@ -149,8 +160,12 @@ impl AppDelegate {
         windows.iter().find(|w| w.is_key()).or(windows.last()).cloned()
     }
 
-    /// Zooms every window by `steps` of 10%, or back to normal.
+    /// Zooms the image in front, or else the text of every window by `steps` of
+    /// 10%. Without `steps`, goes back to normal.
     fn zoom(&self, steps: Option<i32>) {
+        if self.front().is_some_and(|w| w.zoom_image(steps)) {
+            return;
+        }
         let percent = &self.ivars().zoom_percent;
         percent.set(steps.map_or(100, |s| (percent.get() + s * 10).clamp(50, 300)));
         for window in &*self.ivars().windows.borrow() {

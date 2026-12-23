@@ -5,24 +5,27 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 
-use mdview_core::doc::{Align, Block, BlockKind, Cell, Document, ListItem, Span, Style};
+use mdview_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style};
 use mdview_core::highlight::{TokenKind, highlight};
+use mdview_core::kind::resolve_image;
 use mdview_core::theme::{DARK_MODERN, Rgba};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, Message};
 use objc2_app_kit::{
-    NSAttributedStringNSStringDrawing, NSBackgroundColorAttributeName, NSBaselineOffsetAttributeName, NSColor, NSFont, NSFontAttributeName,
+    NSAttachmentAttributeName, NSAttributedStringNSStringDrawing, NSBackgroundColorAttributeName, NSBaselineOffsetAttributeName, NSColor, NSFont, NSFontAttributeName,
     NSFontDescriptorSymbolicTraits, NSFontWeight, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold,
     NSForegroundColorAttributeName, NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
     NSStrikethroughStyleAttributeName, NSTextAlignment, NSTextBlock, NSTextBlockLayer, NSTextBlockValueType,
     NSTextBlockVerticalAlignment, NSTextTab, NSTextTable, NSTextTableBlock,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSString,
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString,
 };
 
+use crate::images::{Images, attachment};
 use crate::text_box::{BoxLook, TextBox};
 
 const BODY_SIZE: f64 = 14.0;
@@ -46,6 +49,9 @@ pub struct RenderOptions<'a> {
     pub zoom: f64,
     /// Source offsets of the `<details>` sections that are open.
     pub open_details: &'a HashSet<usize>,
+    /// Folder of the document, which images are relative to.
+    pub base_dir: &'a Path,
+    pub images: &'a Images,
 }
 
 pub struct Rendered {
@@ -63,23 +69,21 @@ pub struct BlockPlace {
 }
 
 pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
-    let mut r = Renderer {
-        out: NSMutableAttributedString::new(),
-        len: 0,
-        zoom: options.zoom,
-        fonts: HashMap::new(),
-        colors: HashMap::new(),
-        anchors: Vec::new(),
-        tables: Vec::new(),
-        in_footnotes: false,
-        open_details: options.open_details,
-    };
+    let mut r = Renderer::new(options);
     let mut places = Vec::with_capacity(doc.blocks.len());
     let body = doc.footnotes.unwrap_or(doc.blocks.len());
     r.blocks(&doc.blocks[..body], &Place::default(), Some(&mut places));
     r.in_footnotes = true;
     r.blocks(&doc.blocks[body..], &Place::default(), Some(&mut places));
     Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables }
+}
+
+/// Shows a file that is not markdown as it is, with colors for code.
+pub fn render_text(text: &str, lang: Option<&str>, options: &RenderOptions) -> Rendered {
+    let mut r = Renderer::new(options);
+    r.code_text(lang, text, Look { line_height: CODE_LINE_HEIGHT, ..BODY }, &Place::default());
+    let all = BlockPlace { text: NSRange::new(0, r.len), src: 0..text.len() };
+    Rendered { text: r.out, blocks: vec![all], anchors: Vec::new(), tables: Vec::new() }
 }
 
 pub fn color(c: Rgba) -> Retained<NSColor> {
@@ -131,10 +135,27 @@ struct Renderer<'a> {
     tables: Vec<TableFit>,
     /// The next list is the footnotes, whose items links can point to.
     in_footnotes: bool,
-    open_details: &'a HashSet<usize>,
+    /// Whether the paragraph being written holds an image.
+    has_image: bool,
+    options: &'a RenderOptions<'a>,
 }
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
+    fn new(options: &'a RenderOptions<'a>) -> Self {
+        Self {
+            out: NSMutableAttributedString::new(),
+            len: 0,
+            zoom: options.zoom,
+            fonts: HashMap::new(),
+            colors: HashMap::new(),
+            anchors: Vec::new(),
+            tables: Vec::new(),
+            in_footnotes: false,
+            has_image: false,
+            options,
+        }
+    }
+
     fn blocks(&mut self, blocks: &[Block], place: &Place, mut places: Option<&mut Vec<BlockPlace>>) {
         for (i, block) in blocks.iter().enumerate() {
             let start = self.len;
@@ -194,15 +215,36 @@ impl Renderer<'_> {
 
     fn spans(&mut self, spans: &[Span], look: Look) {
         for span in spans {
+            let start = self.len;
             let text = match &span.image {
+                Some(image) if self.image(image) => {
+                    if let Some(link) = &span.link {
+                        self.set(start, unsafe { NSLinkAttributeName }, &NSString::from_str(link));
+                    }
+                    continue;
+                }
+                Some(image) if image.alt.is_empty() => &image.src,
                 Some(image) => &image.alt,
                 None => &span.text,
             };
-            let start = self.len;
             // A line separator breaks the line without starting a new paragraph.
             self.push(&text.replace('\n', "\u{2028}"));
             self.style(start, span, look);
         }
+    }
+
+    /// Adds an image. Returns false if there is none to show.
+    fn image(&mut self, image: &ImageRef) -> bool {
+        let source = resolve_image(&image.src, self.options.base_dir);
+        let Some(info) = self.options.images.info(&source) else { return false };
+        let width = image.width.filter(|w| *w > 0).map_or(info.size.width, f64::from);
+        let ratio = width / info.size.width * self.zoom;
+        let size = NSSize::new(info.size.width * ratio, info.size.height * ratio);
+        let start = self.len;
+        self.push("\u{fffc}");
+        self.set(start, unsafe { NSAttachmentAttributeName }, &attachment(self.options.images, source, &image.alt, size));
+        self.has_image = true;
+        true
     }
 
     fn style(&mut self, start: usize, span: &Span, look: Look) {
@@ -252,7 +294,11 @@ impl Renderer<'_> {
         for edge in EDGES {
             self.width(&frame, CODE_PADDING, NSTextBlockLayer::Padding, edge);
         }
-        let look = Look { line_height: CODE_LINE_HEIGHT, ..BODY };
+        // One box shared by every line; a box per line would be drawn per line.
+        self.code_text(lang, text, Look { line_height: CODE_LINE_HEIGHT, ..BODY }, &inside(place, frame));
+    }
+
+    fn code_text(&mut self, lang: Option<&str>, text: &str, look: Look, place: &Place) {
         let start = self.len;
         self.push(text);
         self.push("\n");
@@ -263,8 +309,7 @@ impl Renderer<'_> {
         if let Some(lang) = lang {
             self.color_code(start, lang, text);
         }
-        // One box shared by every line; a box per line would be drawn per line.
-        self.paragraph_style(start, look, &inside(place, frame));
+        self.paragraph_style(start, look, place);
     }
 
     fn color_code(&mut self, start: usize, lang: &str, text: &str) {
@@ -282,7 +327,7 @@ impl Renderer<'_> {
     }
 
     fn details(&mut self, id: usize, summary: &[Span], body: &[Block], place: &Place) {
-        let is_open = self.open_details.contains(&id);
+        let is_open = self.options.open_details.contains(&id);
         let link = format!("{DETAILS_LINK}{id}");
         let arrow = if is_open { "\u{25be} " } else { "\u{25b8} " };
         let mut line = vec![Span { text: arrow.to_owned(), ..Span::default() }];
@@ -509,7 +554,8 @@ impl Renderer<'_> {
         let style = NSMutableParagraphStyle::new();
         let height = look.line_height * self.zoom;
         style.setMinimumLineHeight(height);
-        style.setMaximumLineHeight(height);
+        // Lines grow to hold an image, and only then.
+        style.setMaximumLineHeight(if std::mem::take(&mut self.has_image) { 0.0 } else { height });
         style.setParagraphSpacing(place.gap * self.zoom);
         style.setAlignment(match look.align {
             Align::Left => NSTextAlignment::Left,

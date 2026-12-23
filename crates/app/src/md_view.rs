@@ -12,6 +12,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize};
 
+use crate::images::Images;
 use crate::page::{PageLayout, PageView};
 use crate::render::{Rendered, color};
 
@@ -24,6 +25,7 @@ pub struct MdView {
     /// The text view does not keep its storage alive when built this way.
     storage: Retained<NSTextStorage>,
     shown: RefCell<Shown>,
+    images: Images,
 }
 
 /// What is known about the document on screen, besides its text.
@@ -74,11 +76,15 @@ impl MdView {
         scroll.setDrawsBackground(true);
         scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
         scroll.setDocumentView(Some(&page));
-        Self { scroll, page, storage, shown: RefCell::default() }
+        Self { scroll, page, storage, shown: RefCell::default(), images: Images::new(mtm) }
     }
 
     pub fn view(&self) -> &NSView {
         &self.scroll
+    }
+
+    pub fn images(&self) -> &Images {
+        &self.images
     }
 
     pub fn page(&self) -> &PageView {
@@ -97,6 +103,7 @@ impl MdView {
         self.page.set_tables(Vec::new());
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
+        self.images.clear();
     }
 
     /// Source offset of whatever is at the top of the view.
@@ -122,7 +129,8 @@ impl MdView {
     /// Scrolls to a heading or footnote by its link name.
     pub fn scroll_to_name(&self, name: &str) {
         let anchors = &self.shown.borrow().anchors;
-        if let Some((_, char)) = anchors.iter().find(|(n, _)| n == name) {
+        let find = |name: &str| anchors.iter().find(|(n, _)| n == name);
+        if let Some((_, char)) = find(name).or_else(|| find(&name.to_lowercase())) {
             self.page.scroll_to_char(*char);
         }
     }
@@ -144,6 +152,21 @@ impl MdView {
 
     pub fn text(&self) -> String {
         self.page.string().to_string()
+    }
+
+    /// Left and right edge of each image, as laid out.
+    pub fn image_edges(&self) -> Vec<(f64, f64)> {
+        let layout = unsafe { self.page.layoutManager() }.expect("created with a layout manager");
+        let container = unsafe { self.page.textContainer() }.expect("created with a container");
+        let chars = self.text().encode_utf16().collect::<Vec<_>>();
+        let images = chars.iter().enumerate().filter(|(_, c)| **c == 0xfffc);
+        images
+            .map(|(at, _)| {
+                let glyphs = objc2_foundation::NSRange::new(layout.glyphIndexForCharacterAtIndex(at), 1);
+                let r = layout.boundingRectForGlyphRange_inTextContainer(glyphs, &container);
+                (r.origin.x, r.origin.x + r.size.width)
+            })
+            .collect()
     }
 
     pub fn is_finding(&self) -> bool {

@@ -76,6 +76,12 @@ pub struct ImageRef {
 }
 
 impl Document {
+    /// A document with one line of text.
+    pub fn message(text: &str) -> Self {
+        let text = vec![Span { text: text.to_owned(), ..Span::default() }];
+        Self { blocks: vec![Block { kind: BlockKind::Paragraph { text, align: Align::Left }, src: 0..0 }], footnotes: None }
+    }
+
     /// The words of the document without styling, one line per block.
     pub fn plain_text(&self) -> String {
         blocks_text(&self.blocks)
