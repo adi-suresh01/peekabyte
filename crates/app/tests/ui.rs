@@ -179,3 +179,39 @@ fn resizing_keeps_the_place_and_the_height_right() {
 fn find_opens_the_find_bar() {
     assert_eq!(drive(&[("a.md", "x")], "open a.md\nfind")["finding"], true);
 }
+
+#[test]
+fn every_kind_of_block_leaves_a_gap_below() {
+    let fence = "```\ncode\n```";
+    let blocks = ["text", "| a |\n|---|\n| b |", fence, "> quote", "- item", "<details>\n<summary>s</summary>\n\nx\n\n</details>"];
+    for block in blocks {
+        // The same block, with and without something after it. What is added has
+        // to be the height of a line of text plus a gap.
+        let alone = drive(&[("a.md", block)], "resize 900 100\nopen a.md")["text_height"].as_f64().unwrap();
+        let followed = drive(&[("a.md", &format!("{block}\n\nend"))], "resize 900 100\nopen a.md")["text_height"].as_f64().unwrap();
+        assert!(followed - alone >= 22.0 + 8.0, "{block:?}: {alone} then {followed}");
+    }
+}
+
+#[test]
+fn tables_fit_their_content_and_never_pass_the_page_edge() {
+    let small = "| a | b |\n|---|---|\n| c | d |\n\n";
+    let long = "words that go on ".repeat(30);
+    let wide = format!("| key | text | more |\n|---|---|---|\n| k | {long} | {long} |\n\n");
+    let page = format!("{small}{wide}- item\n\n  {}\n> {}\n---\nt: v\n---\n", small.replace('\n', "\n  "), wide.replace('\n', "\n> "));
+    let folder = Folder::new(&[("a.md", &page), ("f.md", "---\nt: v\n---\n")]);
+    let edges = |script: &str| -> (Vec<(f64, f64)>, f64) {
+        let s = folder.drive(script);
+        (serde_json::from_value(s["tables"].clone()).unwrap(), s["page_width"].as_f64().unwrap())
+    };
+    let (at_900, at_700) = (edges("resize 900 600\nopen a.md"), edges("resize 900 600\nopen a.md\nresize 700 600"));
+    assert!(at_700.1 < at_900.1 - 100.0);
+    for (tables, page) in [at_900, at_700] {
+        assert_eq!(tables.len(), 4, "{tables:?}");
+        assert!(tables[0].1 < 100.0, "small: {tables:?}");
+        assert!(tables[1].1 > page - 6.0 && tables[1].1 <= page, "wide, page {page}: {tables:?}");
+        assert_eq!(tables[2].1, tables[0].1 + 40.0, "in a list: {tables:?}");
+        assert!(tables[3].0 == 15.0 && tables[3].1 > page - 22.0 && tables[3].1 <= page - 16.0, "in a quote: {tables:?}");
+    }
+    assert!(edges("open f.md").0[0].1 < 120.0);
+}

@@ -86,6 +86,7 @@ impl MdView {
     }
 
     pub fn show(&self, rendered: Rendered) {
+        self.page.set_tables(rendered.tables);
         self.storage.setAttributedString(&rendered.text);
         *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors };
         self.page.lay_out();
@@ -93,6 +94,7 @@ impl MdView {
 
     /// Drops the document, so a hidden or empty view holds no content.
     pub fn clear(&self) {
+        self.page.set_tables(Vec::new());
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
     }

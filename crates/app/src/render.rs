@@ -13,7 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, Message};
 use objc2_app_kit::{
-    NSBackgroundColorAttributeName, NSBaselineOffsetAttributeName, NSColor, NSFont, NSFontAttributeName,
+    NSAttributedStringNSStringDrawing, NSBackgroundColorAttributeName, NSBaselineOffsetAttributeName, NSColor, NSFont, NSFontAttributeName,
     NSFontDescriptorSymbolicTraits, NSFontWeight, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold,
     NSForegroundColorAttributeName, NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
     NSStrikethroughStyleAttributeName, NSTextAlignment, NSTextBlock, NSTextBlockLayer, NSTextBlockValueType,
@@ -53,6 +53,7 @@ pub struct Rendered {
     pub blocks: Vec<BlockPlace>,
     /// Where headings and footnotes are, by link name.
     pub anchors: Vec<(String, usize)>,
+    pub tables: Vec<TableFit>,
 }
 
 /// Ties a top-level block in the text view to its markdown source.
@@ -69,6 +70,7 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
         fonts: HashMap::new(),
         colors: HashMap::new(),
         anchors: Vec::new(),
+        tables: Vec::new(),
         in_footnotes: false,
         open_details: options.open_details,
     };
@@ -77,7 +79,7 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
     r.blocks(&doc.blocks[..body], &Place::default(), Some(&mut places));
     r.in_footnotes = true;
     r.blocks(&doc.blocks[body..], &Place::default(), Some(&mut places));
-    Rendered { text: r.out, blocks: places, anchors: r.anchors }
+    Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables }
 }
 
 pub fn color(c: Rgba) -> Retained<NSColor> {
@@ -90,6 +92,8 @@ pub fn color(c: Rgba) -> Retained<NSColor> {
 struct Place {
     boxes: Vec<Retained<NSTextBlock>>,
     indent: f64,
+    /// Width taken by the sides of the boxes around it.
+    outside: f64,
     /// Space below, already merged with the space above the next block.
     gap: f64,
     /// Space below paragraphs here, when it differs from the usual.
@@ -124,6 +128,7 @@ struct Renderer<'a> {
     fonts: HashMap<(u64, Weight, bool, bool), Retained<NSFont>>,
     colors: HashMap<(u8, u8, u8, u8), Retained<NSColor>>,
     anchors: Vec<(String, usize)>,
+    tables: Vec<TableFit>,
     /// The next list is the footnotes, whose items links can point to.
     in_footnotes: bool,
     open_details: &'a HashSet<usize>,
@@ -305,10 +310,12 @@ impl Renderer<'_> {
             ..BoxLook::default()
         };
         let frame = self.new_box(place, look_of_box);
-        self.width(&frame, 15.0, NSTextBlockLayer::Padding, NSRectEdge::MinX);
-        self.width(&frame, 16.0, NSTextBlockLayer::Padding, NSRectEdge::MaxX);
+        let (left, right) = (15.0, 16.0);
+        self.width(&frame, left, NSTextBlockLayer::Padding, NSRectEdge::MinX);
+        self.width(&frame, right, NSTextBlockLayer::Padding, NSRectEdge::MaxX);
         self.width(&frame, overhang(inner, End::Bottom), NSTextBlockLayer::Padding, NSRectEdge::MaxY);
-        self.blocks(inner, &inside(place, frame), None);
+        let outside = place.outside + place.indent + left + right;
+        self.blocks(inner, &Place { outside, ..inside(place, frame) }, None);
     }
 
     fn list(&mut self, start: Option<u64>, items: &[ListItem], place: &Place) {
@@ -333,6 +340,7 @@ impl Renderer<'_> {
                 gap,
                 text_gap: Some(text_gap),
                 marker: Some(marker),
+                outside: place.outside,
             };
             if item.blocks.is_empty() {
                 self.paragraph(&[], BODY, &place);
@@ -351,73 +359,124 @@ impl Renderer<'_> {
     }
 
     fn table(&mut self, align: &[Align], header: &[Cell], rows: &[Vec<Cell>], place: &Place) {
-        let place = &self.lone_marker(place);
-        let table = NSTextTable::new();
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(header.len());
-        table.setNumberOfColumns(columns);
-        // Merged borders make macOS crash when the table sits inside another box.
-        // Cells only draw the line below them, so there is nothing to merge.
-        table.setCollapsesBorders(false);
-        self.width(&table, place.gap, NSTextBlockLayer::Margin, NSRectEdge::MaxY);
-        self.width(&table, place.indent, NSTextBlockLayer::Margin, NSRectEdge::MinX);
-        let header = Some(header).filter(|h| !h.is_empty());
-        let last = rows.len() - usize::from(header.is_none() && !rows.is_empty());
-        for (r, cells) in header.into_iter().chain(rows.iter().map(Vec::as_slice)).enumerate() {
+        let has_header = !header.is_empty();
+        let rows: Vec<&[Cell]> = Some(header).filter(|_| has_header).into_iter().chain(rows.iter().map(Vec::as_slice)).collect();
+        let columns = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let mut grid = self.new_grid(rows.len(), columns, (10.0, CELL_PADDING), place);
+        for (r, cells) in rows.iter().enumerate() {
             for c in 0..columns {
-                let cell = cells.get(c).map_or(&[][..], Vec::as_slice);
-                let frame = new_cell(&table, r, c);
-                for edge in [NSRectEdge::MinX, NSRectEdge::MaxX] {
-                    self.width(&frame, 10.0, NSTextBlockLayer::Padding, edge);
-                }
-                for edge in [NSRectEdge::MinY, NSRectEdge::MaxY] {
-                    self.width(&frame, CELL_PADDING, NSTextBlockLayer::Padding, edge);
-                }
-                frame.setVerticalAlignment(NSTextBlockVerticalAlignment::MiddleAlignment);
-                let is_header = r == 0 && header.is_some();
-                if is_header {
-                    self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_header_rule);
-                } else if r < last {
-                    self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_row_rule);
-                }
+                let is_header = r == 0 && has_header;
                 let weight = if is_header { Weight::Bold } else { Weight::Regular };
                 let look = Look { weight, align: align.get(c).copied().unwrap_or_default(), ..BODY };
-                let mut boxes = place.boxes.clone();
-                boxes.push(frame.into_super());
-                self.cell(cell, look, boxes, c + 1 == columns);
+                let frame = self.cell(&mut grid, r, c, cells.get(c).map_or(&[], Vec::as_slice), look);
+                frame.setVerticalAlignment(NSTextBlockVerticalAlignment::MiddleAlignment);
+                if is_header {
+                    self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_header_rule);
+                } else if r + 1 < rows.len() {
+                    self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_row_rule);
+                }
             }
         }
-    }
-
-    fn cell(&mut self, text: &[Span], look: Look, boxes: Vec<Retained<NSTextBlock>>, last: bool) {
-        self.paragraph(text, look, &Place { boxes, ..Place::default() });
-        if !last {
-            self.set(self.len - 1, &NSString::from_str(CELL_END), &NSNumber::new_bool(true));
-        }
+        self.tables.push(grid.fit);
     }
 
     fn frontmatter(&mut self, rows: &[(String, String)], place: &Place) {
-        let table = NSTextTable::new();
-        table.setNumberOfColumns(2);
-        self.width(&table, place.gap, NSTextBlockLayer::Margin, NSRectEdge::MaxY);
+        let mut grid = self.new_grid(rows.len(), 2, (13.0, 6.0), place);
         for (r, (key, value)) in rows.iter().enumerate() {
             for (c, text) in [key, value].into_iter().enumerate() {
-                let frame = new_cell(&table, r, c);
+                let weight = if c == 0 { Weight::Semibold } else { Weight::Regular };
+                let span = Span { text: text.clone(), ..Span::default() };
+                let frame = self.cell(&mut grid, r, c, &[span], Look { weight, ..BODY });
                 for edge in EDGES {
-                    let across = matches!(edge, NSRectEdge::MinX | NSRectEdge::MaxX);
-                    self.width(&frame, if across { 13.0 } else { 6.0 }, NSTextBlockLayer::Padding, edge);
                     // Cells touch, so each line is drawn by only one of them.
                     let shared = (edge == NSRectEdge::MinX && c > 0) || (edge == NSRectEdge::MinY && r > 0);
                     if !shared {
                         self.border(&frame, edge, 1.0, DARK_MODERN.code_border);
                     }
                 }
-                let weight = if c == 0 { Weight::Semibold } else { Weight::Regular };
-                let span = Span { text: text.clone(), ..Span::default() };
-                let mut boxes = place.boxes.clone();
-                boxes.push(frame.into_super());
-                self.cell(&[span], Look { weight, ..BODY }, boxes, c == 1);
             }
         }
+        self.tables.push(grid.fit);
+    }
+
+    fn new_grid(&mut self, rows: usize, columns: usize, padding: (f64, f64), place: &Place) -> Grid {
+        let place = self.lone_marker(place);
+        let table = NSTextTable::new();
+        table.setNumberOfColumns(columns);
+        // Merged borders make macOS crash when the table sits inside another box.
+        // Each line is drawn by one cell only, so there is nothing to merge.
+        table.setCollapsesBorders(false);
+        let fit = TableFit {
+            cells: Vec::with_capacity(rows * columns),
+            columns: vec![(0.0, 0.0); columns],
+            padding: 2.0 * padding.0 * self.zoom,
+            outside: (place.outside + place.indent) * self.zoom,
+            #[cfg(feature = "drive")]
+            starts: Vec::new(),
+        };
+        Grid { table, rows, padding, place, fit }
+    }
+
+    fn cell(&mut self, grid: &mut Grid, row: usize, column: usize, text: &[Span], look: Look) -> Retained<NSTextTableBlock> {
+        let frame = NSTextTableBlock::initWithTable_startingRow_rowSpan_startingColumn_columnSpan(
+            NSTextTableBlock::alloc(),
+            &grid.table,
+            row as isize,
+            1,
+            column as isize,
+            1,
+        );
+        for edge in EDGES {
+            let across = matches!(edge, NSRectEdge::MinX | NSRectEdge::MaxX);
+            self.width(&frame, if across { grid.padding.0 } else { grid.padding.1 }, NSTextBlockLayer::Padding, edge);
+        }
+        // macOS ignores margins on the table itself, so its outer cells carry them.
+        if column == 0 {
+            self.width(&frame, grid.place.indent, NSTextBlockLayer::Margin, NSRectEdge::MinX);
+        }
+        if row + 1 == grid.rows {
+            self.width(&frame, grid.place.gap, NSTextBlockLayer::Margin, NSRectEdge::MaxY);
+        }
+
+        let start = self.len;
+        self.spans(text, look);
+        let (word, line) = self.measure(start);
+        let widths = &mut grid.fit.columns[column];
+        *widths = (widths.0.max(word), widths.1.max(line));
+        self.push("\n");
+        let mut boxes = grid.place.boxes.clone();
+        boxes.push(frame.clone().into_super());
+        self.paragraph_style(start, look, &Place { boxes, ..Place::default() });
+        if column + 1 < grid.fit.columns.len() {
+            self.set(self.len - 1, &NSString::from_str(CELL_END), &NSNumber::new_bool(true));
+        }
+        grid.fit.cells.push(frame.clone());
+        #[cfg(feature = "drive")]
+        grid.fit.starts.push(start);
+        frame
+    }
+
+    /// Width of the longest word and the longest line from `start` to the end.
+    fn measure(&self, start: usize) -> (f64, f64) {
+        if self.len == start {
+            return (0.0, 0.0);
+        }
+        let width = |from: usize, len: usize| {
+            self.out.attributedSubstringFromRange(NSRange::new(from, len)).size().width.ceil()
+        };
+        let line = width(start, self.len - start);
+        let text = self.out.string().substringFromIndex(start).to_string();
+        let (mut at, mut longest) = (start, (start, 0));
+        for word in text.split_inclusive(char::is_whitespace) {
+            let len = word.encode_utf16().count();
+            let shown = word.trim_end().encode_utf16().count();
+            if shown > longest.1 {
+                longest = (at, shown);
+            }
+            at += len;
+        }
+        let word = if longest.1 == self.len - start { line } else { width(longest.0, longest.1) };
+        (word, line)
     }
 
     fn rule(&mut self, place: &Place) {
@@ -545,15 +604,76 @@ fn overhang(blocks: &[Block], end: End) -> f64 {
     }
 }
 
-fn new_cell(table: &NSTextTable, row: usize, column: usize) -> Retained<NSTextTableBlock> {
-    NSTextTableBlock::initWithTable_startingRow_rowSpan_startingColumn_columnSpan(
-        NSTextTableBlock::alloc(),
-        table,
-        row as isize,
-        1,
-        column as isize,
-        1,
-    )
+/// A table while its cells are being added.
+struct Grid {
+    table: Retained<NSTextTable>,
+    rows: usize,
+    /// Space inside each cell: at the sides, then above and below.
+    padding: (f64, f64),
+    place: Place,
+    fit: TableFit,
+}
+
+/// Sets the column widths of a table, which depend on the width of the page.
+pub struct TableFit {
+    /// Row by row.
+    cells: Vec<Retained<NSTextTableBlock>>,
+    /// Longest word and longest line in each column.
+    columns: Vec<(f64, f64)>,
+    /// Space at both sides of a cell's text.
+    padding: f64,
+    /// Space on the page taken by the indent and the boxes around the table.
+    outside: f64,
+    /// Where the text of each cell starts.
+    #[cfg(feature = "drive")]
+    starts: Vec<usize>,
+}
+
+impl TableFit {
+    #[cfg(feature = "drive")]
+    pub fn first_row(&self) -> impl Iterator<Item = (&Retained<NSTextTableBlock>, usize)> {
+        self.cells.iter().zip(self.starts.iter().copied()).take(self.columns.len())
+    }
+
+    pub fn fit(&self, page_width: f64) {
+        if self.columns.is_empty() {
+            return;
+        }
+        // Side borders are one point each and exist only in some tables.
+        let room = page_width - self.outside - (self.padding + 1.0) * self.columns.len() as f64 - 1.0;
+        let widths = column_widths(&self.columns, room.max(self.columns.len() as f64));
+        for row in self.cells.chunks(widths.len()) {
+            for (cell, width) in row.iter().zip(&widths) {
+                cell.setContentWidth_type(*width, NSTextBlockValueType::AbsoluteValueType);
+            }
+        }
+    }
+}
+
+/// Splits `room` between columns the way browsers do. Each column has the width
+/// of its longest word and of its longest line.
+fn column_widths(columns: &[(f64, f64)], room: f64) -> Vec<f64> {
+    let words: f64 = columns.iter().map(|c| c.0).sum();
+    let lines: f64 = columns.iter().map(|c| c.1).sum();
+    if lines <= room {
+        return columns.iter().map(|c| c.1).collect();
+    }
+    if words <= room {
+        let share = (room - words) / (lines - words);
+        return columns.iter().map(|(word, line)| word + (line - word) * share).collect();
+    }
+    // Even the words do not fit, so cut the widest columns down to one width.
+    let mut sorted: Vec<f64> = columns.iter().map(|c| c.0).collect();
+    sorted.sort_by(f64::total_cmp);
+    let (mut left, mut cap) = (room, 0.0);
+    for (i, word) in sorted.iter().enumerate() {
+        cap = left / (sorted.len() - i) as f64;
+        if *word > cap {
+            break;
+        }
+        left -= word;
+    }
+    columns.iter().map(|c| c.0.min(cap)).collect()
 }
 
 fn token_color(kind: TokenKind) -> Rgba {
@@ -630,5 +750,22 @@ mod tests {
         assert_eq!(ends("text\n\n> > ```\n> > a\n> > ```"), (0.0, CODE_PADDING));
         assert_eq!(ends("- a\n\n  ```\n  b\n  ```"), (0.0, CODE_PADDING));
         assert_eq!(ends("|a|\n|-|\n|b|"), (CELL_PADDING, CELL_PADDING));
+    }
+
+    #[test]
+    fn columns_fit_their_content_when_there_is_room() {
+        assert_eq!(column_widths(&[(20.0, 50.0), (20.0, 100.0)], 400.0), [50.0, 100.0]);
+        assert!(column_widths(&[], 200.0).is_empty());
+    }
+
+    #[test]
+    fn long_columns_give_way_first() {
+        assert_eq!(column_widths(&[(50.0, 50.0), (100.0, 500.0), (100.0, 300.0)], 550.0), [50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn columns_never_exceed_the_room_there_is() {
+        assert_eq!(column_widths(&[(300.0, 300.0), (50.0, 60.0)], 200.0), [150.0, 50.0]);
+        assert_eq!(column_widths(&[(300.0, 400.0), (300.0, 300.0)], 200.0), [100.0, 100.0]);
     }
 }

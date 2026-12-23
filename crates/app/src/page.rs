@@ -14,13 +14,14 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString};
 use objc2_quartz_core::kCAContentsFormatRGBA8Uint;
 
-use crate::render::{CELL_END, MARKER_START, color};
+use crate::render::{CELL_END, MARKER_START, TableFit, color};
 
 type LinkHandler = Box<dyn Fn(&str)>;
 
 #[derive(Default)]
 pub struct State {
     on_link: RefCell<Option<LinkHandler>>,
+    tables: RefCell<Vec<TableFit>>,
 }
 
 define_class!(
@@ -52,6 +53,7 @@ define_class!(
                 return unsafe { msg_send![super(self), setFrameSize: size] };
             }
             let top = self.top_char();
+            self.fit_tables(size.width);
             let () = unsafe { msg_send![super(self), setFrameSize: size] };
             self.lay_out();
             if let Some(top) = top {
@@ -89,11 +91,48 @@ impl PageView {
         (unsafe { self.layoutManager() }.expect("created with a layout manager"), container)
     }
 
+    /// Takes the tables of a new document, before its text is set.
+    pub fn set_tables(&self, tables: Vec<TableFit>) {
+        *self.ivars().tables.borrow_mut() = tables;
+        self.fit_tables(self.frame().size.width);
+    }
+
+    fn fit_tables(&self, page_width: f64) {
+        let width = page_width - 2.0 * self.textContainerInset().width;
+        for table in &*self.ivars().tables.borrow() {
+            table.fit(width);
+        }
+    }
+
     /// Lays out the whole document, so its height is exact from the start.
     pub fn lay_out(&self) {
         let (layout, container) = self.layout();
         layout.ensureLayoutForTextContainer(&container);
         self.sizeToFit();
+    }
+
+    /// Left and right edge of each table, as laid out.
+    #[cfg(feature = "drive")]
+    pub fn table_edges(&self) -> Vec<(f64, f64)> {
+        let (layout, _) = self.layout();
+        let edges = |(cell, char): (&Retained<objc2_app_kit::NSTextTableBlock>, usize)| {
+            let glyph = layout.glyphIndexForCharacterAtIndex(char);
+            let r = unsafe { layout.boundsRectForTextBlock_atIndex_effectiveRange(cell, glyph, std::ptr::null_mut()) };
+            (r.origin.x, r.origin.x + r.size.width)
+        };
+        let tables = self.ivars().tables.borrow();
+        tables.iter().filter_map(|t| t.first_row().map(edges).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))).collect()
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn text_width(&self) -> f64 {
+        self.layout().1.size().width
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn text_height(&self) -> f64 {
+        let (layout, container) = self.layout();
+        layout.usedRectForTextContainer(&container).size.height
     }
 
     /// The character at the top of the visible area. `None` at the very top.
