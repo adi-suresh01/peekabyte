@@ -440,9 +440,11 @@ impl Renderer<'_> {
 
         let start = self.len;
         self.spans(text, look);
-        let (word, line) = self.measure(start);
-        let widths = &mut grid.fit.columns[column];
-        *widths = (widths.0.max(word), widths.1.max(line));
+        let (longest_word, longest_line) = grid.fit.columns[column];
+        let line = self.text_width(start, self.len);
+        // Measuring takes time, and no word is longer than its line.
+        let word = if line > longest_word { self.longest_word(start, line) } else { 0.0 };
+        grid.fit.columns[column] = (longest_word.max(word), longest_line.max(line));
         self.push("\n");
         let mut boxes = grid.place.boxes.clone();
         boxes.push(frame.clone().into_super());
@@ -456,27 +458,26 @@ impl Renderer<'_> {
         frame
     }
 
-    /// Width of the longest word and the longest line from `start` to the end.
-    fn measure(&self, start: usize) -> (f64, f64) {
-        if self.len == start {
-            return (0.0, 0.0);
+    /// Width of the text between two places, on as many lines as it has.
+    fn text_width(&self, start: usize, end: usize) -> f64 {
+        if start == end {
+            return 0.0;
         }
-        let width = |from: usize, len: usize| {
-            self.out.attributedSubstringFromRange(NSRange::new(from, len)).size().width.ceil()
-        };
-        let line = width(start, self.len - start);
+        self.out.attributedSubstringFromRange(NSRange::new(start, end - start)).size().width.ceil()
+    }
+
+    /// Width of the longest word from `start` to the end, where the whole line is `line` wide.
+    fn longest_word(&self, start: usize, line: f64) -> f64 {
         let text = self.out.string().substringFromIndex(start).to_string();
-        let (mut at, mut longest) = (start, (start, 0));
+        let (mut at, mut longest) = (start, start..start);
         for word in text.split_inclusive(char::is_whitespace) {
-            let len = word.encode_utf16().count();
-            let shown = word.trim_end().encode_utf16().count();
-            if shown > longest.1 {
-                longest = (at, shown);
+            let end = at + word.trim_end().encode_utf16().count();
+            if end - at > longest.len() {
+                longest = at..end;
             }
-            at += len;
+            at += word.encode_utf16().count();
         }
-        let word = if longest.1 == self.len - start { line } else { width(longest.0, longest.1) };
-        (word, line)
+        if longest == (start..self.len) { line } else { self.text_width(longest.start, longest.end) }
     }
 
     fn rule(&mut self, place: &Place) {

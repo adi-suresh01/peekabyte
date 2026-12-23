@@ -4,7 +4,10 @@
 #   scripts/measure.sh one              one markdown file open, limit 60MB
 #   scripts/measure.sh ten              9 more files open as tabs, limit +10MB
 #   scripts/measure.sh churn            20 files opened and closed, limit +10MB
+#   scripts/measure.sh speed            launch, and opening a long and a huge file
 #   RUNS=3 scripts/measure.sh one ten   repeat; everything runs side by side
+#
+# Run speed on its own, because other work slows it down.
 #
 # Memory is the physical footprint, the figure Activity Monitor shows. It is
 # read 10 seconds after the last action. Each run is its own process, so
@@ -95,6 +98,37 @@ ten() {
 churn() {
   copies "churn$1" 20 | sed 's/^/open /; s/$/\
 close/' | grow "churn$1" "churn #$1"
+}
+
+# repeat COUNT: typical.md over and over, each copy with its own words.
+repeat() {
+  for i in $(seq "$1"); do sed "s/Harbor/Harbor$i/g" fixtures/typical.md; echo; done
+}
+
+speed() {
+  local name="speed$1" file key limit value failed=0
+  repeat 7 > "$tmp/$name-long.md"
+  repeat 114 > "$tmp/$name-huge.md"
+  start "$name" <<< "open fixtures/typical.md
+wait 500
+state $tmp/$name.typical
+open $tmp/$name-long.md
+state $tmp/$name.long
+open $tmp/$name-huge.md
+state $tmp/$name.huge"
+  await "$tmp/$name.huge" "$name"
+  while read -r file key limit; do
+    value=$(grep -oE "\"$key\":[0-9.]+" "$tmp/$name.$file" | cut -d: -f2)
+    if awk -v v="$value" -v l="$limit" 'BEGIN { exit !(v != "" && v <= l) }'; then
+      echo "speed #$1: $file $key $value ms (limit $limit)"
+    else
+      echo "speed #$1: $file $key $value ms (limit $limit)  OVER"; failed=1
+    fi
+  done <<< "typical launch_ms 500
+long open_ms 100
+huge open_ms 1000"
+  ls -l "$tmp/$name-long.md" "$tmp/$name-huge.md" | awk '{ printf "  %s is %d KB\n", $NF, $5 / 1024 }' | sed "s|$tmp/$name-||"
+  return "$failed"
 }
 
 jobs=()
