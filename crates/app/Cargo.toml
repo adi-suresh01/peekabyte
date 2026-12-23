@@ -1,0 +1,16 @@
+[package]
+name = "mdview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+# Test driver that reads commands from a file. Never enabled in the installed app.
+drive = []
+
+[dependencies]
+mdview-core = { path = "../core" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+serde_json = "1"
