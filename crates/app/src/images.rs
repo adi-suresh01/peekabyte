@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -128,6 +129,15 @@ impl Images {
                 }
             });
         });
+    }
+
+    /// The files on disk that images come from.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let file = |source: &ImageSource| match source {
+            ImageSource::File(path) => Some(path.clone()),
+            _ => None,
+        };
+        self.0.slots.borrow().keys().filter_map(file).collect()
     }
 
     /// Drops everything and stops what is under way.

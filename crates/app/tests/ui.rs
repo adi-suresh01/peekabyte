@@ -555,3 +555,92 @@ fn trashing_a_file_keeps_its_unsaved_edits() {
     let s = folder.drive("folder .\nopen a.md\ntoggle\ntype X\ntrash a.md\nanswer discard");
     assert_eq!((names(&s), s["text"].as_str()), (vec!["a.md"], Some("Xold")));
 }
+
+#[test]
+fn outside_changes_refresh_the_page_in_place() {
+    let page = long("a");
+    let target = page.find("a paragraph 150").unwrap();
+    let folder = Folder::new(&[("a.md", &page), ("new.txt", &format!("{page}the end"))]);
+    let s = folder.drive(&format!("open a.md\nscroll-to {target}\ncopy-over new.txt a.md\nwait 500"));
+    assert!(s["text"].as_str().unwrap().ends_with("the end\n"));
+    assert_eq!(s["anchor"], target);
+    // Saving through a new file, as most editors do, is not a delete.
+    let s = drive(&[("a.md", "old"), ("n.txt", "new")], "open a.md\nmove n.txt a.md\nwait 500");
+    assert_eq!((s["text"].as_str(), &s["tabs"][0]["deleted"]), (Some("new\n"), &false.into()));
+}
+
+#[test]
+fn hidden_tabs_and_raw_text_follow_the_disk_too() {
+    let folder = Folder::new(&[("a.md", "old"), ("b.md", "b"), ("out/c.txt", "old")]);
+    let s = folder.drive("folder .\nopen a.md\ntoggle\nopen b.md\nwrite a.md new\nwait 500\nactivate a.md");
+    assert_eq!(s["text"], "new");
+    let s = folder.drive("folder .\nopen a.md\ntoggle\nwrite a.md newer\nwait 500");
+    assert_eq!(s["text"], "newer");
+    // A file from outside the folder on show.
+    let s = Folder::new(&[("in/x.md", "x"), ("out/c.txt", "old")]).drive("folder in\nopen out/c.txt\nwrite out/c.txt new\nwait 500");
+    assert_eq!(s["text"], "new");
+}
+
+#[test]
+fn unsaved_edits_win_over_the_disk() {
+    let folder = Folder::new(&[("a.md", "old")]);
+    let edit = "open a.md\ntoggle\ntype X\nwrite a.md new\nwait 500";
+    let s = folder.drive(edit);
+    assert_eq!((s["text"].as_str(), s["notice"].as_str()), (Some("Xold"), Some("a.md changed on disk. Your edits are kept.")));
+
+    let read = || std::fs::read_to_string(folder.path("a.md")).unwrap();
+    let after = |answer: &str| {
+        std::fs::write(folder.path("a.md"), "old").unwrap();
+        folder.drive(&format!("{edit}\nanswer {answer}\nsave"))
+    };
+    let s = after("cancel");
+    assert_eq!((s["text"].as_str(), read().as_str(), &s["tabs"][0]["dirty"]), (Some("Xold"), "new", &true.into()));
+    let s = after("reload");
+    assert_eq!((s["text"].as_str(), read().as_str(), &s["tabs"][0]["dirty"]), (Some("new"), "new", &false.into()));
+    let s = after("overwrite");
+    assert_eq!((s["text"].as_str(), read().as_str(), &s["tabs"][0]["dirty"]), (Some("Xold"), "Xold", &false.into()));
+}
+
+#[test]
+fn a_change_just_before_saving_is_noticed() {
+    let folder = Folder::new(&[("a.md", "old")]);
+    folder.drive("open a.md\ntoggle\ntype X\nwrite a.md new\nanswer cancel\nsave");
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "new");
+}
+
+#[test]
+fn deleted_files_keep_their_tab_and_can_come_back() {
+    let folder = Folder::new(&[("a.md", "old")]);
+    let s = folder.drive("open a.md\ndelete a.md\nwait 500");
+    assert_eq!((names(&s), &s["tabs"][0]["deleted"], s["text"].as_str()), (vec!["a.md"], &true.into(), Some("old\n")));
+    std::fs::write(folder.path("a.md"), "old").unwrap();
+    let s = folder.drive("open a.md\ndelete a.md\nwait 500\nwrite a.md again\nwait 500");
+    assert_eq!((&s["tabs"][0]["deleted"], s["text"].as_str()), (&false.into(), Some("again\n")));
+    std::fs::write(folder.path("a.md"), "old").unwrap();
+    let s = folder.drive("open a.md\ntoggle\ntype X\ndelete a.md\nwait 500\nsave\nwait 300");
+    assert_eq!((&s["tabs"][0]["deleted"], &s["tabs"][0]["dirty"]), (&false.into(), &false.into()));
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "Xold");
+}
+
+#[test]
+fn the_tree_follows_the_disk() {
+    let folder = project();
+    let s = folder.drive("folder .\nexpand docs\nwrite n.md n\nwrite docs/deep/e.md e\nmove docs/c.md docs/z.md\nwait 500\nexpand docs/deep");
+    assert_eq!(tree(&s), ["vdocs", "  vdeep", "    d.md", "    e.md", "  z.md", "a.md", "b.md", "n.md"]);
+}
+
+#[test]
+fn changes_on_disk_do_not_interrupt_typing_a_name() {
+    let s = project().drive("folder .\nstart-name a.md\nwrite n.md n\nwait 400\nfinish-name z.md\nwait 300");
+    assert_eq!(tree(&s), [">docs", "b.md", "n.md", "z.md"]);
+}
+
+#[test]
+fn a_picture_that_changes_is_drawn_again() {
+    let small = SVG.replace("2000", "20").replace("1000", "10");
+    let folder = Folder::new(&[("a.md", "![x](a.svg)"), ("a.svg", &small), ("new.txt", SVG)]);
+    let s = folder.drive("open a.md\nwait-images\ncopy-over new.txt a.svg\nwait 500\nwait-images");
+    assert!(s["image_edges"][0][1].as_f64().unwrap() > 100.0, "{}", s["image_edges"]);
+    let s = folder.drive("open a.svg\nwait-images\ndelete a.svg\nwait 400");
+    assert_eq!(s["tabs"][0]["deleted"], true);
+}

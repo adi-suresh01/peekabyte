@@ -1,7 +1,7 @@
 //! The explorer: a folder and its files, read one level at a time.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mdview_core::kind::{FileKind, classify};
@@ -33,6 +33,8 @@ pub enum SidebarEvent {
     Moved { from: PathBuf, to: PathBuf },
     Trashed(PathBuf),
     Failed(String),
+    /// Folders were opened or closed.
+    Listed,
 }
 
 pub struct NodeState {
@@ -110,6 +112,10 @@ pub struct State {
     on_event: RefCell<Option<Box<dyn Fn(SidebarEvent)>>>,
     /// Set while Escape ends the typing of a name.
     cancelled: Cell<bool>,
+    /// Set while a name is typed. The row must not be replaced until that ends,
+    /// so folders that change meanwhile wait in `waiting`.
+    is_naming: Cell<bool>,
+    waiting: RefCell<Vec<PathBuf>>,
 }
 
 define_class!(
@@ -182,6 +188,7 @@ define_class!(
         fn will_expand(&self, notification: &NSNotification) {
             if let Some(node) = changed_node(notification).filter(|n| n.ivars().children.borrow().is_none()) {
                 node.read();
+                self.send(SidebarEvent::Listed);
             }
         }
 
@@ -189,6 +196,7 @@ define_class!(
         fn did_collapse(&self, notification: &NSNotification) {
             if let Some(node) = changed_node(notification) {
                 node.ivars().children.borrow_mut().take();
+                self.send(SidebarEvent::Listed);
             }
         }
     }
@@ -307,6 +315,8 @@ impl Sidebar {
             root: RefCell::default(),
             on_event: RefCell::default(),
             cancelled: Cell::default(),
+            is_naming: Cell::default(),
+            waiting: RefCell::default(),
         };
         let this = Self::alloc(mtm).set_ivars(state);
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -430,6 +440,10 @@ impl Sidebar {
 
     /// Reads a folder again if its files are on show.
     pub fn refresh_path(&self, dir: &Path) {
+        if self.ivars().is_naming.get() {
+            self.ivars().waiting.borrow_mut().push(dir.to_owned());
+            return;
+        }
         let Some(mut node) = self.root() else { return };
         let Ok(rest) = dir.strip_prefix(&node.ivars().path) else { return };
         let mut at = node.ivars().path.clone();
@@ -551,6 +565,7 @@ impl Sidebar {
         field.setBackgroundColor(Some(&color(DARK_MODERN.input_bg)));
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
         self.ivars().cancelled.set(false);
+        self.ivars().is_naming.set(true);
         if let Some(window) = outline.window() {
             window.makeFirstResponder(Some(&field));
         }
@@ -564,6 +579,8 @@ impl Sidebar {
 
     fn finish_naming(&self, field: &NSTextField) {
         unsafe { field.setDelegate(None) };
+        self.ivars().is_naming.set(false);
+        let waiting = self.ivars().waiting.take();
         let Some(node) = self.node_at(self.outline().rowForView(field)) else { return };
         let name = field.stringValue().to_string();
         let state = node.ivars();
@@ -575,6 +592,22 @@ impl Sidebar {
             _ if cancelled => self.refresh_path(state.path.parent().unwrap_or(&state.path)),
             _ => self.rename_path(&state.path, &name),
         }
+        waiting.iter().for_each(|dir| self.refresh_path(dir));
+    }
+
+    /// Every folder whose files are listed.
+    pub fn listed(&self) -> HashSet<PathBuf> {
+        fn add(node: &Node, out: &mut HashSet<PathBuf>) {
+            if let Some(children) = &*node.ivars().children.borrow() {
+                out.insert(node.ivars().path.clone());
+                children.iter().filter(|c| c.is_dir()).for_each(|c| add(c, out));
+            }
+        }
+        let mut out = HashSet::new();
+        if let Some(root) = self.root() {
+            add(&root, &mut out);
+        }
+        out
     }
 
     pub fn create(&self, dir: &Path, name: &str, folder: bool) {
@@ -634,16 +667,20 @@ impl Sidebar {
         self.click(&node, temporary);
     }
 
-    /// Types a name into a row and presses Return, or Escape if there is no name.
-    /// With `new`, the row is for a new file near `path`.
+    /// Starts typing a name for a row, or with `new` for a new file near it.
     #[cfg(feature = "drive")]
-    pub fn type_name(&self, path: &Path, name: Option<&str>, new: bool) {
+    pub fn start_name(&self, path: &Path, new: bool) {
         let node = self.find(path).expect("the row is on show");
         if new {
             self.type_new_name(NodeKind::NewFile, Some(node));
         } else {
             self.edit_name(&node);
         }
+    }
+
+    /// Types the name and presses Return, or Escape if there is no name.
+    #[cfg(feature = "drive")]
+    pub fn finish_name(&self, name: Option<&str>) {
         let window = self.outline().window().expect("in a window");
         let editor = window.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()).expect("a name is being typed");
         if let Some(name) = name {

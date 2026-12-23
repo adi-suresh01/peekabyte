@@ -140,19 +140,32 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "click" => window.sidebar().click_path(&place(arg), true),
         "double-click" => window.sidebar().click_path(&place(arg), false),
         "expand" => assert!(window.sidebar().show_path(&place(arg), true), "{arg} is in the folder"),
-        "type-escape" => window.sidebar().type_name(&place(arg), None, false),
-        "type-escape-new" => window.sidebar().type_name(&place(arg), None, true),
+        "start-name" => window.sidebar().start_name(&place(arg), false),
+        "finish-name" => window.sidebar().finish_name(Some(arg)),
+        "type-escape" | "type-escape-new" => {
+            window.sidebar().start_name(&place(arg), command == "type-escape-new");
+            window.sidebar().finish_name(None);
+        }
         "type-name" | "type-new" => {
             let (path, name) = arg.split_once(' ').expect("takes a path and a name");
-            window.sidebar().type_name(&place(path), Some(name), command == "type-new");
+            window.sidebar().start_name(&place(path), command == "type-new");
+            window.sidebar().finish_name(Some(name));
         }
+        // These act behind the app's back, as another program would.
+        "write" | "move" | "copy-over" => {
+            let (first, second) = arg.split_once(' ').expect("takes two arguments");
+            match command {
+                "write" => std::fs::write(first, second).expect("can be written"),
+                "move" => std::fs::rename(first, second).expect("can be moved"),
+                _ => std::fs::copy(first, second).map(|_| ()).expect("can be copied"),
+            }
+        }
+        "delete" => std::fs::remove_file(arg).expect("can be deleted"),
         "trash" => window.sidebar().trash_path(&place(arg)),
-        "rename" | "new-file" | "new-folder" | "move" => {
+        "rename" | "new-file" | "new-folder" => {
             let (path, name) = arg.split_once(' ').expect("takes a path and a name");
             match command {
                 "rename" => window.sidebar().rename_path(&place(path), name),
-                // Behind the app's back, as another program would.
-                "move" => std::fs::rename(path, name).expect("can be moved"),
                 kind => window.sidebar().create(&place(path), name, kind == "new-folder"),
             }
         }

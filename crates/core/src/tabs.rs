@@ -159,6 +159,10 @@ impl Tabs {
         self.list.iter()
     }
 
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.list.iter_mut()
+    }
+
     /// The file name, plus its folder when another open file has the same name.
     pub fn label(&self, tab: &Tab) -> (String, Option<String>) {
         let name = tab.path.file_name();

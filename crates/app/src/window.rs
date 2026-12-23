@@ -2,12 +2,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use mdview_core::doc::Document;
-use mdview_core::files::{self, Eol, Loaded, ReadOnly};
+use mdview_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
 use mdview_core::highlight::lang_for_path;
 use mdview_core::kind::{FileKind, Target, classify, resolve_link};
 use mdview_core::markdown;
@@ -38,6 +38,7 @@ use crate::render::{DETAILS_LINK, RenderOptions, color, render};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::toast::Toast;
+use crate::watch::{Watcher, real_path};
 
 pub struct Window {
     this: Weak<Window>,
@@ -52,9 +53,12 @@ pub struct Window {
     /// Exists only while raw text is shown.
     editor: RefCell<Option<Editor>>,
     toast: Toast,
+    watcher: RefCell<Watcher>,
     tabs: RefCell<Tabs>,
     /// The tab whose content is in the view.
     shown: Cell<Option<TabId>>,
+    /// The content on disk of a rendered page, to tell whether it changed.
+    shown_stamp: Cell<Option<FileStamp>>,
     /// Sections opened in the shown tab, by source offset.
     open_details: RefCell<HashSet<usize>>,
     zoom: Cell<f64>,
@@ -111,7 +115,7 @@ impl Window {
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
         split.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
 
-        let window = Rc::new_cyclic(|this| Self {
+        let window = Rc::new_cyclic(|this: &Weak<Self>| Self {
             ns,
             bar,
             split,
@@ -120,7 +124,16 @@ impl Window {
             image: RefCell::default(),
             editor: RefCell::default(),
             toast: Toast::default(),
+            watcher: RefCell::new(Watcher::new(mtm, {
+                let this = this.clone();
+                move |changed| {
+                    if let Some(window) = this.upgrade() {
+                        window.changed_on_disk(&changed);
+                    }
+                }
+            })),
             this: this.clone(),
+            shown_stamp: Cell::default(),
             tabs: RefCell::default(),
             shown: Cell::default(),
             open_details: RefCell::default(),
@@ -150,6 +163,7 @@ impl Window {
                 }
                 SidebarEvent::Trashed(path) => window.close_inside(&path),
                 SidebarEvent::Failed(reason) => window.notify(&reason, None),
+                SidebarEvent::Listed => window.update_watcher(),
             }
         });
         let weak = Rc::downgrade(&window);
@@ -173,6 +187,8 @@ impl Window {
         // `.` and `..` would end up in the title and in the paths of tabs.
         let path = path.canonicalize().unwrap_or(path);
         self.sidebar.set_folder(&path);
+        self.watcher.borrow_mut().set_root(&path);
+        self.update_watcher();
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         self.ns.setTitle(&NSString::from_str(&name));
     }
@@ -305,8 +321,38 @@ impl Window {
         }
     }
 
+    /// Asks before replacing a file that another program changed: 0 to overwrite
+    /// it, 1 to load it instead, 2 to do nothing.
+    fn may_overwrite(&self, id: TabId) -> usize {
+        let name = {
+            let tabs = self.tabs.borrow();
+            let Some(tab) = tabs.iter().find(|t| t.id == id && t.is_dirty()) else { return 0 };
+            let base = tab.file.as_ref().map(|f| f.stamp);
+            // Looks at the disk, because the change may be too recent to have
+            // been reported.
+            if files::stamp(&tab.path).ok().is_none_or(|now| Some(now) == base) {
+                return 0;
+            }
+            file_name(&tab.path)
+        };
+        let details = "Another program changed this file after you opened it.";
+        ask(self.ns.mtm(), &format!("Replace {name} with your version?"), details, &["Overwrite", "Reload from Disk", "Cancel"])
+    }
+
     /// Writes unsaved edits to disk. Returns false if that failed.
     fn save(&self, id: TabId) -> bool {
+        match self.may_overwrite(id) {
+            0 => {}
+            1 => {
+                if let Some(tab) = self.tabs.borrow_mut().get_mut(id) {
+                    tab.file = None;
+                }
+                self.reload();
+                self.update_labels();
+                return false;
+            }
+            _ => return false,
+        }
         let mut tabs = self.tabs.borrow_mut();
         let Some(tab) = tabs.get_mut(id).filter(|t| t.is_dirty() || t.deleted) else { return true };
         let Some(file) = &mut tab.file else { return true };
@@ -414,6 +460,50 @@ impl Window {
             self.sidebar.show_path(&tab.path, false);
         }
         self.update_labels();
+        self.update_watcher();
+    }
+
+    /// Tells the watcher what is on show.
+    fn update_watcher(&self) {
+        let tabs = self.tabs.borrow();
+        let mut files: HashSet<_> = tabs.iter().map(|t| real_path(&t.path)).collect();
+        files.extend(self.md.images().files().iter().map(|p| real_path(p)));
+        self.watcher.borrow_mut().set_interest(self.sidebar.listed(), files);
+    }
+
+    fn changed_on_disk(&self, changed: &[PathBuf]) {
+        let is_picture = self.md.images().files().iter().any(|p| changed.contains(&real_path(p)));
+        let mut reload = is_picture;
+        let mut conflict = None;
+        for tab in self.tabs.borrow_mut().iter_mut().filter(|t| changed.contains(&real_path(&t.path))) {
+            let is_shown = self.shown.get() == Some(tab.id);
+            let now = files::stamp(&tab.path).ok();
+            let was_deleted = std::mem::replace(&mut tab.deleted, now.is_none());
+            let base = tab.file.as_ref().map(|f| f.stamp).or(self.shown_stamp.get().filter(|_| is_shown));
+            match base.map(|base| files::disk_change(tab.is_dirty(), base, now)) {
+                Some(DiskChange::Reload) => {
+                    tab.file = None;
+                    reload |= is_shown;
+                }
+                Some(DiskChange::Conflict) => conflict = Some(file_name(&tab.path)),
+                Some(DiskChange::None) => reload |= is_shown && was_deleted,
+                Some(DiskChange::Deleted) => {}
+                // Pictures have no stamp, and hidden tabs are read when shown.
+                None => reload |= is_shown && now.is_some(),
+            }
+        }
+        if reload {
+            self.md.images().clear();
+            self.reload();
+        }
+        for path in changed.iter().filter(|p| self.sidebar.listed().contains(*p)) {
+            self.sidebar.refresh_path(path);
+        }
+        if let Some(name) = conflict {
+            self.notify(&format!("{name} changed on disk. Your edits are kept."), None);
+        }
+        self.update_labels();
+        self.update_watcher();
     }
 
     fn update_labels(&self) {
@@ -447,6 +537,7 @@ impl Window {
             Err(_) => return self.show_markdown(&path, &Document::message("This file can't be read.")),
         };
         let is_raw = kind == FileKind::Text || mode == Mode::Raw;
+        self.shown_stamp.set(None);
         let mut read_only = None;
         if !is_open {
             match files::load(&path) {
@@ -479,6 +570,7 @@ impl Window {
                 });
             } else {
                 self.drop_editor();
+                self.shown_stamp.set(file.map(|f| f.stamp));
                 self.show_markdown(&path, &markdown::parse(text));
             }
         }

@@ -18,6 +18,7 @@ mod sidebar;
 mod tabbar;
 mod text_box;
 mod toast;
+mod watch;
 mod window;
 
 #[cfg(feature = "drive")]
