@@ -103,6 +103,15 @@ impl Tabs {
         None
     }
 
+    /// Updates paths after a file or folder has moved.
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        for tab in self.list.iter_mut().chain(self.closed.iter_mut().map(|(_, tab)| tab)) {
+            if let Ok(rest) = tab.path.strip_prefix(from) {
+                tab.path = if rest.as_os_str().is_empty() { to.to_owned() } else { to.join(rest) };
+            }
+        }
+    }
+
     /// Moves `by` tabs to the right, wrapping around at the ends.
     pub fn step(&mut self, by: isize) {
         let Some(i) = self.active().and_then(|a| self.index(a.id)) else { return };
@@ -251,5 +260,17 @@ mod tests {
                 ("other.md".into(), None)
             ]
         );
+    }
+
+    #[test]
+    fn tabs_follow_files_that_move() {
+        let mut tabs = Tabs::new();
+        for path in ["/x/a.md", "/x/dir/b.md", "/x/dir2/c.md"] {
+            tabs.open(Path::new(path), false);
+        }
+        tabs.moved(Path::new("/x/dir"), Path::new("/x/new"));
+        tabs.moved(Path::new("/x/a.md"), Path::new("/x/z.md"));
+        let paths: Vec<_> = tabs.iter().map(|t| t.path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/x/z.md", "/x/new/b.md", "/x/dir2/c.md"]);
     }
 }

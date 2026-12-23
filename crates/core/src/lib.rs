@@ -9,3 +9,4 @@ pub mod markdown;
 pub mod svg;
 pub mod tabs;
 pub mod theme;
+pub mod tree;
