@@ -9,7 +9,7 @@ use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send}
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSLayoutManager, NSScrollView, NSTextContainer, NSTextStorage, NSTextView, NSView,
 };
-use objc2_foundation::{NSAttributedString, NSPoint, NSRange, NSRect, NSSize};
+use objc2_foundation::{NSAttributedString, NSPoint, NSRect, NSSize};
 
 use objc2_quartz_core::kCAContentsFormatRGBA8Uint;
 
@@ -62,7 +62,9 @@ impl MdView {
         // draws text blocks and tables.
         let storage = NSTextStorage::new();
         let layout = NSLayoutManager::new();
-        layout.setAllowsNonContiguousLayout(true);
+        // Laying out only what is visible makes macOS guess the rest, and the
+        // page then jumps while scrolling. A 140KB file takes about 50ms in full.
+        layout.setAllowsNonContiguousLayout(false);
         storage.addLayoutManager(&layout);
         let container = NSTextContainer::initWithSize(
             NSTextContainer::alloc(),
@@ -101,6 +103,8 @@ impl MdView {
     pub fn show(&self, rendered: Rendered) {
         self.storage.setAttributedString(&rendered.text);
         *self.blocks.borrow_mut() = rendered.blocks;
+        self.layout.ensureLayoutForTextContainer(&self.container);
+        self.text.sizeToFit();
         self.text.scrollPoint(NSPoint::new(0.0, 0.0));
     }
 
@@ -134,16 +138,14 @@ impl MdView {
         };
         let inside = anchor.saturating_sub(b.src.start).min(b.src.len());
         let char = b.text.location + scale(inside, b.src.len(), b.text.length.saturating_sub(1));
-        // Everything above has to be laid out for the position to be exact.
-        self.layout.ensureLayoutForCharacterRange(NSRange::new(0, char + 1));
         let glyph = self.layout.glyphIndexForCharacterAtIndex(char);
         let line = unsafe { self.layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut()) };
-        // Lay out one screen further down too. The text view is only as tall as
-        // what has been laid out, and it cannot scroll past its own end.
-        let screen = NSRect::new(line.origin, self.scroll.contentView().bounds().size);
-        self.layout.ensureLayoutForBoundingRect_inTextContainer(screen, &self.container);
-        self.text.sizeToFit();
         self.text.scrollPoint(NSPoint::new(0.0, line.origin.y + TOP_PADDING));
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn view_height(&self) -> f64 {
+        self.text.frame().size.height
     }
 
     #[cfg(feature = "drive")]

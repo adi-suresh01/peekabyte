@@ -201,6 +201,7 @@ impl Window {
             "active": tabs.active().map(|t| t.path.clone()),
             "anchor": self.md.anchor(),
             "text": self.md.text(),
+            "height": self.md.view_height(),
             "open_ms": self.open_time.get().as_millis() as u64,
         })
     }

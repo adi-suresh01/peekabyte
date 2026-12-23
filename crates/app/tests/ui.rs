@@ -101,6 +101,17 @@ fn switching_back_returns_to_the_same_place() {
 }
 
 #[test]
+fn a_long_page_has_its_full_height_at_once() {
+    let section = "## Heading\n\ntext\n\n```\ncode\nmore\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- one\n- two\n\n";
+    let page = section.repeat(300);
+    let folder = Folder::new(&[("a.md", &page)]);
+    let opened = folder.drive("open a.md")["height"].as_f64().unwrap();
+    let visited: String = (0..=20).map(|i| format!("\nscroll-to {}", i * (page.len() - 1) / 20)).collect();
+    let scrolled = folder.drive(&format!("open a.md{visited}"))["height"].as_f64().unwrap();
+    assert_eq!(opened, scrolled);
+}
+
+#[test]
 fn every_nesting_of_blocks_draws() {
     let s = drive(&[("n.md", include_str!("../../../fixtures/nesting.md"))], "open n.md\nwait 100");
     assert!(s["text"].as_str().unwrap().contains("heading last"));
