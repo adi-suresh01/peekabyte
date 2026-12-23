@@ -18,9 +18,7 @@ Apple Silicon. VS Code used about 1300 MB for the same job.
 | After opening and closing 20 more files | 41.4 | 41.4 | 42.1 |
 
 The first version reached 54 MB. The files were not the cause: macOS had switched
-the picture of the page to 16 bits per color channel. `use_plain_color` in
-`page.rs` keeps it at 8 bits. One-file figures vary because macOS sometimes
-keeps a cheaper gray-only picture until the page is redrawn.
+the picture of the page to 16 bits per color channel.
 
 ## Task 5: the complete page
 
@@ -32,3 +30,22 @@ keeps a cheaper gray-only picture until the page is redrawn.
 
 Launch takes 148 ms (limit 500). Opening takes 38 ms for 32KB (limit 100), about
 120 ms for 130KB, and 352 ms for 533KB (limit 1000).
+
+## Task 6: images
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| One file open | 37.3 | 37.2 |
+| Ten files open as tabs | 37.9 | 38.1 |
+| After opening and closing 20 more files | 38.0 | 38.1 |
+| Before, then after a 6000x4000 image was opened, zoomed and closed | 34.9, 35.2 | 39.8, 37.1 |
+
+A 140KB file with 40 diagrams took 47 MB when opened and 55 MB after scrolling
+through all of them, before the two changes below.
+
+Two settings keep the figures low. The window uses the sRGB color space, so macOS
+draws with 8 bits per channel. The app also starts itself with two allocator
+settings (`memory.rs`), without which a closed image left 24 MB behind.
+
+Figures for the same file still differ by up to 8 MB between runs. macOS sometimes
+sets up its graphics hardware for a window and sometimes does not.

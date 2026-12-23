@@ -4,6 +4,7 @@
 #   scripts/measure.sh one              one markdown file open, limit 60MB
 #   scripts/measure.sh ten              9 more files open as tabs, limit +10MB
 #   scripts/measure.sh churn            20 files opened and closed, limit +10MB
+#   scripts/measure.sh image            a 6000x4000 image opened, zoomed and closed
 #   scripts/measure.sh speed            launch, and opening a long and a huge file
 #   RUNS=3 scripts/measure.sh one ten   repeat; everything runs side by side
 #
@@ -98,6 +99,20 @@ ten() {
 churn() {
   copies "churn$1" 20 | sed 's/^/open /; s/$/\
 close/' | grow "churn$1" "churn #$1"
+}
+
+image() {
+  local name="image$1"
+  sips -z 4000 6000 docs/screenshots/tabs.png --out "$tmp/$name.png" > /dev/null
+  grow "$name" "image #$1" <<< "open $tmp/$name.png
+wait 50
+wait-images
+zoom in
+zoom in
+wait 50
+wait-images
+wait 500
+close"
 }
 
 # repeat COUNT: typical.md over and over, each copy with its own words.

@@ -318,3 +318,12 @@ fn image_tabs_fit_zoom_and_drop_their_pixels() {
     let s = folder.drive("open a.svg\nwait-images\nopen b.md");
     assert_eq!((s["images"]["shown"].as_u64(), s["text"].as_str()), (Some(0), Some("b\n")));
 }
+
+#[test]
+fn pictures_never_use_double_memory() {
+    // macOS picks 16 bits per color channel unless told otherwise in time.
+    let folder = Folder::new(&[("a.md", "a"), ("a.svg", SVG)]);
+    for script in ["open a.md", "open a.svg\nwait-images", "open a.md\nopen a.svg\nwait-images\nclose"] {
+        assert_eq!(folder.drive(&format!("{script}\nwait 200"))["is_8_bit"], true, "{script}");
+    }
+}

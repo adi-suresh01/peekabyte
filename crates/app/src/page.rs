@@ -9,10 +9,9 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer,
-    NSTextView, NSView,
+    NSTextView,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString};
-use objc2_quartz_core::kCAContentsFormatRGBA8Uint;
 
 use crate::render::{CELL_END, MARKER_START, TableFit, color};
 
@@ -32,12 +31,6 @@ define_class!(
     pub struct PageView;
 
     impl PageView {
-        #[unsafe(method(viewWillDraw))]
-        fn view_will_draw(&self) {
-            use_plain_color(self);
-            unsafe { msg_send![super(self), viewWillDraw] }
-        }
-
         #[unsafe(method(clickedOnLink:atIndex:))]
         fn clicked_on_link(&self, link: &AnyObject, _: usize) {
             if let (Some(link), Some(handler)) = (link.downcast_ref::<NSString>(), &*self.ivars().on_link.borrow()) {
@@ -190,17 +183,17 @@ impl PageView {
     }
 }
 
-/// Keeps the picture of a view at 8 bits per color channel.
-///
-/// Left alone, macOS may pick 16 bits, which doubles the memory for the page
-/// on screen and gains nothing for text. The picture sits in a layer that
-/// AppKit adds below the view's own, so that is where the format is set.
-pub fn use_plain_color(view: &NSView) {
-    let Some(layer) = view.layer() else { return };
-    let inner = unsafe { layer.sublayers() };
-    for layer in inner.iter().flat_map(|l| l.iter()) {
-        layer.setContentsFormat(unsafe { kCAContentsFormatRGBA8Uint });
-    }
+/// Whether the picture of a view on screen has 8 bits per color channel.
+#[cfg(feature = "drive")]
+pub fn is_8_bit(view: &objc2_app_kit::NSView) -> bool {
+    use objc2_quartz_core::CALayer;
+    let inner = view.layer().and_then(|l| unsafe { l.sublayers() });
+    // The picture is a private type that describes its format in its text.
+    let is_8_bit = |l: Retained<CALayer>| {
+        let contents: Option<Retained<objc2::runtime::NSObject>> = unsafe { msg_send![&l, contents] };
+        contents.is_none_or(|c| !format!("{c:?}").contains("RGhA"))
+    };
+    inner.is_some_and(|layers| layers.iter().all(is_8_bit))
 }
 
 define_class!(

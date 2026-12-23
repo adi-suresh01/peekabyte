@@ -1,6 +1,6 @@
 //! One window: sidebar on the left, content on the right.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
@@ -17,7 +17,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSBorderType, NSBox,
-    NSBoxType, NSColor, NSSplitView, NSSplitViewDividerStyle, NSTitlePosition, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSBoxType, NSColor, NSColorSpace, NSSplitView, NSSplitViewDividerStyle, NSTitlePosition, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
@@ -27,6 +27,7 @@ use crate::image_view::ImageView;
 #[cfg(feature = "drive")]
 use crate::images::Images;
 use crate::md_view::MdView;
+use crate::memory::release_soon;
 use crate::render::{DETAILS_LINK, RenderOptions, color, render, render_text};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::toast::Toast;
@@ -37,8 +38,9 @@ pub struct Window {
     ns: Retained<NSWindow>,
     bar: Retained<TabBar>,
     md: MdView,
-    /// Made when the first image is opened.
-    image: OnceCell<Retained<ImageView>>,
+    /// Exists only while an image is shown, because even a hidden view keeps
+    /// the memory of its picture.
+    image: RefCell<Option<Retained<ImageView>>>,
     toast: Toast,
     tabs: RefCell<Tabs>,
     /// The tab whose content is in the view.
@@ -70,6 +72,9 @@ impl Window {
         // Rust owns the window, so closing it must not release it a second time.
         unsafe { ns.setReleasedWhenClosed(false) };
         ns.setTitle(&NSString::from_str("Mdview"));
+        // Left alone, macOS may draw with 16 bits per color channel, which
+        // doubles the memory of everything on screen and gains nothing here.
+        ns.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
         ns.setTitlebarAppearsTransparent(true);
         ns.setBackgroundColor(Some(&color(DARK_MODERN.sidebar_bg)));
         ns.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
@@ -99,7 +104,7 @@ impl Window {
             ns,
             bar,
             md,
-            image: OnceCell::new(),
+            image: RefCell::default(),
             toast: Toast::default(),
             tabs: RefCell::default(),
             shown: Cell::default(),
@@ -198,13 +203,12 @@ impl Window {
             self.remember_place();
             // The old content goes first, so two documents are never held at once.
             self.md.clear();
-            if let Some(image) = self.image.get() {
-                image.clear();
-            }
+            self.drop_image();
             self.open_details.borrow_mut().clear();
             self.shown.set(active);
             self.load();
             self.md.scroll_to_anchor(self.tabs.borrow().active().map_or(0, |t| t.anchor));
+            release_soon();
         }
         let tabs = self.tabs.borrow();
         let label = |t: &Tab| {
@@ -218,12 +222,7 @@ impl Window {
     fn load(&self) {
         let Some(path) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
         let kind = kind_of(&path);
-        let is_image = matches!(kind, Ok(FileKind::Image)) && self.image_view().show(&path);
-        if let Some(image) = self.image.get() {
-            image.setHidden(!is_image);
-        }
-        self.md.view().setHidden(is_image);
-        if is_image {
+        if matches!(kind, Ok(FileKind::Image)) && self.show_image(&path) {
             return;
         }
         let options = RenderOptions {
@@ -251,21 +250,30 @@ impl Window {
         self.md.scroll_to_anchor(anchor);
     }
 
-    fn image_view(&self) -> &ImageView {
-        self.image.get_or_init(|| {
-            let page = self.md.view();
-            let view = ImageView::new(self.ns.mtm(), page.frame());
-            view.setAutoresizingMask(page.autoresizingMask());
-            if let Some(content) = unsafe { page.superview() } {
-                content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Above, Some(page));
-            }
-            view
-        })
+    /// Fills the tab with an image. Returns false if the file is not one.
+    fn show_image(&self, path: &Path) -> bool {
+        self.drop_image();
+        let page = self.md.view();
+        let view = ImageView::new(self.ns.mtm(), page.frame());
+        let Some(content) = (unsafe { page.superview() }).filter(|_| view.show(path)) else { return false };
+        view.setAutoresizingMask(page.autoresizingMask());
+        content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Above, Some(page));
+        page.setHidden(true);
+        *self.image.borrow_mut() = Some(view);
+        true
+    }
+
+    fn drop_image(&self) {
+        if let Some(view) = self.image.borrow_mut().take() {
+            view.clear();
+            view.removeFromSuperview();
+        }
+        self.md.view().setHidden(false);
     }
 
     /// The image on screen, if the shown tab is one.
-    fn shown_image(&self) -> Option<&ImageView> {
-        self.image.get().map(|i| &**i).filter(|i| !i.isHidden())
+    fn shown_image(&self) -> Option<Retained<ImageView>> {
+        self.image.borrow().clone()
     }
 
     /// Zooms the image on screen by `steps`, or fits it again. Returns false if
@@ -359,8 +367,8 @@ impl Window {
 
     /// The images on screen: those of the page, or the one that fills the tab.
     #[cfg(feature = "drive")]
-    pub fn images(&self) -> &Images {
-        self.shown_image().map_or(self.md.images(), ImageView::images)
+    pub fn images(&self) -> Images {
+        self.shown_image().map_or(self.md.images().clone(), |view| view.images().clone())
     }
 
     #[cfg(feature = "drive")]
@@ -388,6 +396,7 @@ impl Window {
         let tabs = self.tabs.borrow();
         let tab = |t: &Tab| serde_json::json!({ "path": t.path, "temporary": t.temporary });
         let images = self.images().counts();
+        let image = self.shown_image();
         serde_json::json!({
             "tabs": tabs.iter().map(tab).collect::<Vec<_>>(),
             "active": tabs.active().map(|t| t.path.clone()),
@@ -403,8 +412,12 @@ impl Window {
             "notice": self.toast.message(),
             "opened_outside": *self.opened_outside.borrow(),
             "image_edges": self.md.image_edges(),
-            "image_zoom": self.shown_image().map(ImageView::zoom),
+            "image_zoom": image.as_ref().map(|view| view.zoom()),
             "images": { "shown": images.0, "failed": images.1 },
+            "is_8_bit": crate::page::is_8_bit(match &image {
+                Some(view) => view,
+                None => self.md.page(),
+            }),
             "open_ms": self.open_time.get().as_millis() as u64,
         })
     }

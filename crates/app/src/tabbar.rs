@@ -13,7 +13,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-use crate::page::use_plain_color;
 use crate::render::color;
 
 pub const HEIGHT: f64 = 35.0;
@@ -63,12 +62,6 @@ define_class!(
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
-        }
-
-        #[unsafe(method(viewWillDraw))]
-        fn view_will_draw(&self) {
-            use_plain_color(self);
-            unsafe { msg_send![super(self), viewWillDraw] }
         }
 
         #[unsafe(method(drawRect:))]

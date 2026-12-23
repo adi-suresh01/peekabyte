@@ -8,6 +8,7 @@ mod files;
 mod image_view;
 mod images;
 mod md_view;
+mod memory;
 mod menu;
 mod page;
 mod render;
@@ -181,6 +182,7 @@ impl AppDelegate {
 }
 
 fn main() {
+    memory::start_lean();
     #[cfg(feature = "drive")]
     let started = Instant::now();
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");

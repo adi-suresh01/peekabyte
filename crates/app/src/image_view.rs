@@ -20,7 +20,6 @@ use objc2_image_io::CGAnimateImageAtURLWithBlock;
 
 use crate::decode::{cf_url, file_url};
 use crate::images::{Images, draw_pixels};
-use crate::page::use_plain_color;
 use crate::render::color;
 
 /// The steps VS Code uses.
@@ -55,12 +54,6 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
-        }
-
-        #[unsafe(method(viewWillDraw))]
-        fn view_will_draw(&self) {
-            use_plain_color(self);
-            unsafe { msg_send![super(self), viewWillDraw] }
         }
 
         #[unsafe(method(setFrameSize:))]
