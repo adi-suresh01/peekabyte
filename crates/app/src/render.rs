@@ -523,7 +523,7 @@ impl<'a> Renderer<'a> {
 
     /// A full-width box at `place`, carrying the gap below it.
     fn new_box(&self, place: &Place, look: BoxLook) -> Retained<NSTextBlock> {
-        let b = TextBox::new(look);
+        let b = TextBox::create(look);
         self.width(&b, place.gap, NSTextBlockLayer::Margin, NSRectEdge::MaxY);
         self.width(&b, place.indent, NSTextBlockLayer::Margin, NSRectEdge::MinX);
         b

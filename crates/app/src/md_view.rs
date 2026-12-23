@@ -40,7 +40,7 @@ impl MdView {
         // Building the layout manager by hand selects TextKit 1, which is what
         // draws text blocks and tables.
         let storage = NSTextStorage::new();
-        let layout = PageLayout::new();
+        let layout = PageLayout::create();
         // Laying out only what is visible makes macOS guess the rest, and the
         // page then jumps while scrolling. A 140KB file takes about 50ms in full.
         layout.setAllowsNonContiguousLayout(false);

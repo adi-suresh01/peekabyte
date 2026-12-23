@@ -41,7 +41,7 @@ define_class!(
 );
 
 impl TextBox {
-    pub fn new(look: BoxLook) -> Retained<NSTextBlock> {
+    pub fn create(look: BoxLook) -> Retained<NSTextBlock> {
         let this = Self::alloc().set_ivars(look);
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         // Without a width, only the first line is placed inside the box.

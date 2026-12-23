@@ -37,6 +37,8 @@ pub enum SidebarEvent {
     Listed,
 }
 
+type Handler = Box<dyn Fn(SidebarEvent)>;
+
 pub struct NodeState {
     path: PathBuf,
     name: String,
@@ -109,7 +111,7 @@ pub struct State {
     title: OnceCell<Retained<NSTextField>>,
     view: OnceCell<Retained<NSView>>,
     root: RefCell<Option<Retained<Node>>>,
-    on_event: RefCell<Option<Box<dyn Fn(SidebarEvent)>>>,
+    on_event: RefCell<Option<Handler>>,
     /// Set while Escape ends the typing of a name.
     cancelled: Cell<bool>,
     /// Set while a name is typed. The row must not be replaced until that ends,

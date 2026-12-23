@@ -180,6 +180,11 @@ impl Inner {
     }
 
     fn download(self: &Rc<Self>, url: &str) -> bool {
+        // Checks over many files at once must not reach for the network.
+        #[cfg(feature = "drive")]
+        if std::env::var_os("MDVIEW_OFFLINE").is_some() {
+            return false;
+        }
         let mut downloads = self.downloads.borrow_mut();
         let downloads = downloads.get_or_insert_with(|| {
             let inner = Rc::downgrade(self);

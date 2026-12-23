@@ -147,6 +147,20 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 set(&|d| d.commands.push_front(line.to_owned()));
             }
         }
+        // Lays out every file named in a list. The file being worked on is noted
+        // next to the list, to know which one was to blame for a crash.
+        "render-all" => {
+            let list = std::fs::read_to_string(arg).expect("the list is readable");
+            let mut slowest = (0, "");
+            for path in list.lines() {
+                std::fs::write(format!("{arg}.at"), path).expect("can be written");
+                let started = Instant::now();
+                objc2::rc::autoreleasepool(|_| window.render_only(Path::new(path)));
+                slowest = slowest.max((started.elapsed().as_millis(), path));
+            }
+            let count = list.lines().count();
+            std::fs::write(format!("{arg}.done"), format!("{count} files, slowest {} ms {}", slowest.0, slowest.1)).expect("can be written");
+        }
         "open-path" => app.open_path(Path::new(arg)),
         "sidebar" => window.toggle_sidebar(),
         "click" => window.sidebar().click_path(&place(arg), true),

@@ -221,7 +221,7 @@ define_class!(
 );
 
 impl PageLayout {
-    pub fn new() -> Retained<NSLayoutManager> {
+    pub fn create() -> Retained<NSLayoutManager> {
         let this: Retained<Self> = unsafe { msg_send![Self::alloc(), init] };
         this.into_super()
     }

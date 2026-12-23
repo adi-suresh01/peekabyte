@@ -1019,6 +1019,14 @@ impl Window {
         action(&view.expect("raw text is on show"));
     }
 
+    /// Lays out a markdown file without opening it.
+    #[cfg(feature = "drive")]
+    pub fn render_only(&self, path: &Path) {
+        let Ok(bytes) = std::fs::read(path) else { return };
+        self.show_markdown(path, &markdown::parse(&String::from_utf8_lossy(&bytes)));
+        self.md.clear();
+    }
+
     #[cfg(feature = "drive")]
     pub fn draw_now(&self) {
         self.ns.displayIfNeeded();
