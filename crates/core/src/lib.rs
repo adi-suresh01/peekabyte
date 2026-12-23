@@ -2,4 +2,5 @@
 
 pub mod doc;
 pub mod markdown;
+pub mod tabs;
 pub mod theme;
