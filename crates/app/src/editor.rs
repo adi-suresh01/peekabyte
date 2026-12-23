@@ -26,8 +26,10 @@ use crate::render::{color, token_color};
 
 const FONT_SIZE: f64 = 12.0;
 const LINE_HEIGHT: f64 = 18.0;
-/// Longer texts are not colored, and are laid out while scrolling.
-const LONG: usize = 1 << 20;
+/// Longer texts are not colored.
+const MAX_COLORED: usize = 1 << 20;
+/// Longer texts are laid out while scrolling, because all at once takes too long.
+const MAX_LAID_OUT: usize = 256 << 10;
 
 /// How to show a text.
 pub struct Setup {
@@ -213,7 +215,7 @@ impl EditorView {
         let Some(lang) = self.ivars().setup.lang else { return };
         let mut tokens = self.ivars().tokens.borrow_mut();
         tokens.clear();
-        if self.string().length() > LONG {
+        if self.string().length() > MAX_COLORED {
             return;
         }
         let text = self.string().to_string();
@@ -267,7 +269,7 @@ impl Editor {
         let storage = NSTextStorage::new();
         let layout = NSLayoutManager::new();
         // Lines have one height, so guessing the height of a long text works.
-        layout.setAllowsNonContiguousLayout(text.len() > LONG);
+        layout.setAllowsNonContiguousLayout(text.len() > MAX_LAID_OUT);
         storage.addLayoutManager(&layout);
         let container = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(frame.size.width, f64::MAX));
         container.setWidthTracksTextView(setup.wraps);
@@ -331,7 +333,7 @@ impl Editor {
         scroll.setAutohidesScrollers(true);
         scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
         scroll.setDocumentView(Some(&view));
-        if text.len() <= LONG {
+        if text.len() <= MAX_LAID_OUT {
             layout.ensureLayoutForTextContainer(&container);
         }
         view.sizeToFit();
