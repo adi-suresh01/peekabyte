@@ -26,12 +26,13 @@ mod window;
 #[cfg(feature = "drive")]
 use std::cell::OnceCell;
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 #[cfg(feature = "drive")]
 use std::time::Instant;
 
 use dispatch2::{DispatchQueue, MainThreadBound};
+use mdview_core::kind::window_for;
 use mdview_core::session::{Session, WindowState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -39,7 +40,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSModalResponseOK, NSOpenPanel, NSWindow, NSWindowDelegate,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
 use window::Window;
 
@@ -50,6 +51,8 @@ pub struct AppState {
     #[cfg(feature = "drive")]
     first_shown: OnceCell<std::time::Duration>,
     windows: RefCell<Vec<Rc<Window>>>,
+    /// What to open once the app has launched. `None` from then on.
+    waiting: RefCell<Option<Vec<PathBuf>>>,
     zoom_percent: Cell<i32>,
     #[cfg(feature = "drive")]
     driver: RefCell<Option<drive::Driver>>,
@@ -93,6 +96,20 @@ define_class!(
             self.launch();
         }
 
+        /// Files and folders from Finder, the Dock and the `md` command.
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
+            let paths = urls.iter().filter(|u| u.isFileURL()).filter_map(|u| u.path());
+            let paths: Vec<_> = paths.map(|p| PathBuf::from(p.to_string())).collect();
+            if let Some(waiting) = &mut *self.ivars().waiting.borrow_mut() {
+                waiting.extend(paths);
+                return;
+            }
+            for path in paths {
+                self.open_path(&path);
+            }
+        }
+
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_quit(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let windows = self.ivars().windows.borrow().clone();
@@ -133,7 +150,7 @@ define_class!(
                 return;
             }
             if let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) {
-                self.with_front(|w| if path.is_dir() { w.set_folder(&path) } else { w.open(&path, false) });
+                self.open_path(&path);
             }
         }
 
@@ -215,6 +232,7 @@ impl AppDelegate {
             #[cfg(feature = "drive")]
             first_shown: OnceCell::new(),
             windows: RefCell::default(),
+            waiting: RefCell::new(Some(Vec::new())),
             zoom_percent: Cell::new(100),
             #[cfg(feature = "drive")]
             driver: RefCell::default(),
@@ -229,14 +247,10 @@ impl AppDelegate {
         let session = support::dir().map(Session::load).unwrap_or_default();
         self.ivars().zoom_percent.set(((session.zoom * 100.0).round() as i32).clamp(50, 300));
         let mut copies = support::copies();
-        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
-            let window = self.new_window();
-            if path.is_dir() {
-                window.set_folder(&path);
-            } else {
-                window.open(&path, false);
-            }
-        } else {
+        // Paths from the command line, and those Finder sent before launch ended.
+        let mut paths = self.ivars().waiting.take().unwrap_or_default();
+        paths.extend(std::env::args_os().skip(1).map(PathBuf::from));
+        if paths.is_empty() {
             for state in &session.windows {
                 // Edits go back to the window of their folder.
                 let folder = state.folder.as_deref();
@@ -252,6 +266,9 @@ impl AppDelegate {
         for window in &*self.ivars().windows.borrow() {
             window.show();
         }
+        for path in paths {
+            self.open_path(&path);
+        }
         // Test runs stay in the background so they do not steal the keyboard.
         #[cfg(not(feature = "drive"))]
         NSApplication::sharedApplication(mtm).activate();
@@ -259,8 +276,41 @@ impl AppDelegate {
         drive::start(self);
     }
 
+    /// Opens a folder in its own window, and a file in the window of its folder.
+    fn open_path(&self, path: &Path) {
+        // Finder and the shell may name the same place in different ways.
+        let path = watch::real_path(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
+        let is_folder = path.is_dir() && path.extension().is_none_or(|e| e != "app");
+        let index = {
+            let windows = self.ivars().windows.borrow();
+            let folders: Vec<_> = windows.iter().map(|w| w.folder().unwrap_or_default()).collect();
+            let own = folders.iter().position(|f| *f == path);
+            let around = window_for(&path, &folders).filter(|i| !folders[*i].as_os_str().is_empty());
+            // A window that shows nothing yet is there to be used.
+            if is_folder { own } else { around }.or_else(|| windows.iter().position(|w| w.is_empty()))
+        };
+        let window = match index {
+            // The window in front comes last.
+            Some(i) => {
+                let window = self.ivars().windows.borrow_mut().remove(i);
+                self.ivars().windows.borrow_mut().push(window.clone());
+                window
+            }
+            None => self.new_window(),
+        };
+        if !is_folder {
+            window.open(&path, false);
+        } else if window.folder().as_ref() != Some(&path) {
+            window.set_folder(&path);
+        }
+        window.show();
+    }
+
     fn new_window(&self) -> Rc<Window> {
         let window = Window::new(self.mtm(), f64::from(self.ivars().zoom_percent.get()) / 100.0);
+        if let Some(front) = self.front() {
+            window.place_near(&front);
+        }
         window.set_delegate(ProtocolObject::from_ref(self));
         self.ivars().windows.borrow_mut().push(window.clone());
         window

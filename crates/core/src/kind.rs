@@ -35,6 +35,12 @@ pub fn classify(path: &Path, head: &[u8], executable: bool) -> FileKind {
     }
 }
 
+/// Which of the open folders a file belongs to: the deepest one around it.
+pub fn window_for(path: &Path, roots: &[PathBuf]) -> Option<usize> {
+    let around = roots.iter().enumerate().filter(|(_, root)| path.starts_with(root));
+    around.max_by_key(|(_, root)| root.components().count()).map(|(i, _)| i)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Heading(String),
@@ -194,5 +200,13 @@ mod tests {
         assert_eq!(resolve_image("a%20b/x.png?raw=true", b), ImageSource::File("/x/a b/x.png".into()));
         assert_eq!(resolve_image("data:image/png;base64,AA", b), ImageSource::Unsupported);
         assert_eq!(resolve_image("", b), ImageSource::Unsupported);
+    }
+
+    #[test]
+    fn deepest_open_folder_wins() {
+        let roots = [PathBuf::from("/a"), "/a/b".into()];
+        assert_eq!(window_for(p("/a/b/c.md"), &roots), Some(1));
+        assert_eq!(window_for(p("/a/c.md"), &roots), Some(0));
+        assert_eq!(window_for(p("/ab/c.md"), &roots), None);
     }
 }

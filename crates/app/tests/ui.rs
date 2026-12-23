@@ -763,3 +763,30 @@ fn quick_open_finds_a_file_by_its_name() {
     let s = folder.drive("folder .\nquick-open\nquick-escape\nwait 100");
     assert_eq!(s["quick_open"], false);
 }
+
+#[test]
+fn each_folder_has_one_window() {
+    let folder = Folder::new(&[("one/a.md", "a"), ("one/sub/b.md", "b"), ("two/c.md", "c")]);
+    let windows = |script: &str| -> Vec<(String, usize)> {
+        let s = folder.drive(script);
+        let list = s["windows"].as_array().unwrap();
+        list.iter().map(|w| (w["folder"].as_str().unwrap().rsplit('/').next().unwrap().to_owned(), w["tabs"].as_u64().unwrap() as usize)).collect()
+    };
+    let w = |name: &str, tabs| (name.to_owned(), tabs);
+    // The first folder takes the empty window. The front window comes last.
+    assert_eq!(windows("open-path one"), [w("one", 0)]);
+    assert_eq!(windows("open-path one\nopen-path two\nopen-path one"), [w("two", 0), w("one", 0)]);
+    // A file goes to the window of its folder, or to a new one.
+    assert_eq!(windows("open-path one\nopen-path two\nopen-path one/sub/b.md"), [w("two", 0), w("one", 1)]);
+    assert_eq!(windows("open-path one\nopen-path two/c.md"), [w("one", 0), w("two", 1)]);
+    assert_eq!(windows("open-path one\nopen-path one/sub\nopen-path one/sub/b.md"), [w("one", 0), w("sub", 1)]);
+}
+
+#[test]
+fn several_windows_come_back() {
+    let folder = Folder::new(&[("one/a.md", "a"), ("two/c.md", "c")]).remembering();
+    folder.run("open-path one/a.md\nopen-path two/c.md\ntoggle\ntype X\nwait 2500\nkill");
+    let s = folder.peek();
+    let folders: Vec<_> = s["windows"].as_array().unwrap().iter().map(|w| (w["tabs"].as_u64(), w["dirty"].as_bool())).collect();
+    assert_eq!(folders, [(Some(1), Some(false)), (Some(1), Some(true))]);
+}

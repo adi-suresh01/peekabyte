@@ -147,6 +147,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 set(&|d| d.commands.push_front(line.to_owned()));
             }
         }
+        "open-path" => app.open_path(Path::new(arg)),
         "sidebar" => window.toggle_sidebar(),
         "click" => window.sidebar().click_path(&place(arg), true),
         "double-click" => window.sidebar().click_path(&place(arg), false),
@@ -205,6 +206,12 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "state" => {
             let mut state = window.state();
             state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
+            state["windows"] = app.ivars().windows.borrow().iter().map(|w| {
+                let w = w.state();
+                let tabs = w["tabs"].as_array().map_or(&[][..], Vec::as_slice);
+                let dirty = tabs.iter().any(|t| t["dirty"] == true);
+                serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
+            }).collect();
             state["launch_ms"] = app.ivars().first_shown.get().map(|t| t.as_millis() as u64).into();
             // Written under another name first, so a waiting script never reads half a file.
             let partial = format!("{arg}.partial");

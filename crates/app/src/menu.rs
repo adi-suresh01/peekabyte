@@ -8,13 +8,17 @@ use objc2_foundation::NSString;
 
 const COMMAND: NSEventModifierFlags = NSEventModifierFlags::Command;
 const CONTROL: NSEventModifierFlags = NSEventModifierFlags::Control;
+const OPTION: NSEventModifierFlags = NSEventModifierFlags::Option;
 const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
 
 pub fn install(mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
     let menus = [
         ("Mdview", vec![
+            item(mtm, "About Mdview", sel!(orderFrontStandardAboutPanel:), "", COMMAND),
+            separator(mtm),
             item(mtm, "Hide Mdview", sel!(hide:), "h", COMMAND),
+            item(mtm, "Hide Others", sel!(hideOtherApplications:), "h", COMMAND | OPTION),
             separator(mtm),
             item(mtm, "Quit Mdview", sel!(terminate:), "q", COMMAND),
         ]),
@@ -53,6 +57,8 @@ pub fn install(mtm: MainThreadMarker) {
         ]),
         ("Window", vec![
             item(mtm, "Minimize", sel!(performMiniaturize:), "m", COMMAND),
+            item(mtm, "Zoom", sel!(performZoom:), "", COMMAND),
+            item(mtm, "Full Screen", sel!(toggleFullScreen:), "f", COMMAND | CONTROL),
             separator(mtm),
             item(mtm, "Next Tab", sel!(nextTab:), "\t", CONTROL),
             item(mtm, "Previous Tab", sel!(previousTab:), "\t", CONTROL | SHIFT),

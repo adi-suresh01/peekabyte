@@ -345,7 +345,7 @@ impl Window {
 
     /// Offers to open a folder when there is nothing else to show.
     fn update_welcome(&self) {
-        let is_empty = self.sidebar.folder().is_none() && self.tabs.borrow().active().is_none();
+        let is_empty = self.is_empty();
         let mut welcome = self.welcome.borrow_mut();
         if !is_empty {
             if let Some(button) = welcome.take() {
@@ -421,6 +421,24 @@ impl Window {
 
     pub fn set_delegate(&self, delegate: &ProtocolObject<dyn NSWindowDelegate>) {
         self.ns.setDelegate(Some(delegate));
+    }
+
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.sidebar.folder()
+    }
+
+    /// Shows neither a folder nor a file.
+    pub fn is_empty(&self) -> bool {
+        self.folder().is_none() && self.tabs.borrow().active().is_none()
+    }
+
+    /// Puts a new window a little below and beside another one.
+    pub fn place_near(&self, other: &Window) {
+        let frame = other.ns.frame();
+        self.ns.setFrame_display(frame, false);
+        // The first call only returns where the next window goes.
+        let next = other.ns.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0));
+        self.ns.cascadeTopLeftFromPoint(next);
     }
 
     pub fn is(&self, ns: &NSWindow) -> bool {
@@ -1045,6 +1063,7 @@ impl Window {
             "chosen": self.sidebar.chosen(),
             "sidebar_width": if self.sidebar.view().isHidden() { 0.0 } else { self.sidebar.view().frame().size.width },
             "notice": self.toast.message(),
+            "folder": self.folder(),
             "quick_open": self.quick.borrow().is_some(),
             "offers_folder": self.welcome.borrow().is_some(),
             "window_size": self.ns.contentView().map(|v| [v.frame().size.width, v.frame().size.height]),
