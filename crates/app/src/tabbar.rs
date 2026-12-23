@@ -38,6 +38,10 @@ pub struct TabLabel {
     pub hint: Option<String>,
     pub temporary: bool,
     pub active: bool,
+    /// Has edits that are not saved, shown as a dot.
+    pub dirty: bool,
+    /// Gone from disk, shown struck through.
+    pub deleted: bool,
 }
 
 type Handler = Box<dyn Fn(TabEvent)>;
@@ -209,11 +213,21 @@ impl TabBar {
 
             let text = if label.active { DARK_MODERN.tab_active_text } else { DARK_MODERN.tab_inactive_text };
             let end = draw_text(&label.name, x + LEFT, FONT_SIZE, label.temporary, text);
+            if label.deleted {
+                line(x + LEFT, (HEIGHT / 2.0).round(), end - x - LEFT, 1.0, text);
+            }
             if let Some(hint) = &label.hint {
                 draw_text(hint, end + HINT_GAP, HINT_SIZE, false, DARK_MODERN.tab_inactive_text);
             }
-            if label.active || hovered {
-                let button = close_rect(rect);
+            let button = close_rect(rect);
+            if label.dirty && !mouse.is_some_and(|m| contains(button, m)) {
+                color(text).set();
+                let dot = NSRect::new(
+                    NSPoint::new(button.origin.x + button.size.width / 2.0 - 4.0, button.origin.y + button.size.height / 2.0 - 4.0),
+                    NSSize::new(8.0, 8.0),
+                );
+                NSBezierPath::bezierPathWithOvalInRect(dot).fill();
+            } else if label.active || hovered {
                 if mouse.is_some_and(|m| contains(button, m)) {
                     color(DARK_MODERN.inline_code_bg).set();
                     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(button, 5.0, 5.0).fill();

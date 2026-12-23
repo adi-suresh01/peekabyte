@@ -24,6 +24,17 @@ impl Edit {
         self.removed.len() + self.inserted.len()
     }
 
+    /// Applies `next` to the end of what this edit inserted, if it falls there.
+    fn replace_end(&mut self, next: &Edit) -> bool {
+        let Some(kept) = self.inserted.strip_suffix(next.removed.as_str()) else { return false };
+        if next.at != self.at + utf16_len(kept) {
+            return false;
+        }
+        self.inserted.truncate(kept.len());
+        self.inserted.push_str(&next.inserted);
+        true
+    }
+
     /// Adds `next` to this edit if both are part of the same typing or deleting.
     fn absorb(&mut self, next: &Edit) -> bool {
         let is_typing = self.removed.is_empty() && next.removed.is_empty();
@@ -78,6 +89,16 @@ impl TextBuffer {
 
     /// Replaces part of the text, given in UTF-16 units.
     pub fn replace(&mut self, at_utf16: usize, len_utf16: usize, with: &str) {
+        self.change(at_utf16, len_utf16, with, false);
+    }
+
+    /// Like `replace`, for text an input method is still working on. All of its
+    /// changes become one undo step.
+    pub fn compose(&mut self, at_utf16: usize, len_utf16: usize, with: &str) {
+        self.change(at_utf16, len_utf16, with, true);
+    }
+
+    fn change(&mut self, at_utf16: usize, len_utf16: usize, with: &str, composing: bool) {
         let range = self.byte_range(at_utf16, len_utf16);
         if &self.text[range.clone()] == with {
             return;
@@ -90,19 +111,22 @@ impl TextBuffer {
         let before = self.version;
         self.last_version += 1;
         self.version = self.last_version;
-        self.size += edit.size();
         // A saved version stays a step of its own, so undo can return to it.
         let can_join = !std::mem::take(&mut self.is_broken) && before != self.saved;
+        let mut change = edit.size() as isize;
         let joined = self.undo.back_mut().filter(|_| can_join).is_some_and(|step| {
-            let joined = step.edit.absorb(&edit);
+            let old = step.edit.size() as isize;
+            let joined = step.edit.absorb(&edit) || (composing && step.edit.replace_end(&edit));
             if joined {
                 step.after = self.version;
+                change = step.edit.size() as isize - old;
             }
             joined
         });
         if !joined {
             self.undo.push_back(Step { edit, before, after: self.version });
         }
+        self.size = self.size.saturating_add_signed(change);
         while self.size > UNDO_LIMIT && self.undo.len() > 1 {
             self.size -= self.undo.pop_front().map_or(0, |s| s.edit.size());
         }
@@ -141,6 +165,10 @@ impl TextBuffer {
         self.version != self.saved
     }
 
+    pub fn has_history(&self) -> bool {
+        !self.undo.is_empty() || !self.redo.is_empty()
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved = self.version;
     }
@@ -158,14 +186,28 @@ impl TextBuffer {
     }
 }
 
-fn utf16_len(text: &str) -> usize {
+/// What one level of indent looks like in a text.
+pub fn indent_unit(text: &str) -> &'static str {
+    let spaces = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let mut least = usize::MAX;
+    for line in text.lines().take(2000) {
+        if line.starts_with('\t') {
+            return "\t";
+        }
+        // A single space is text that was moved a little, not a level.
+        least = least.min(Some(spaces(line)).filter(|n| *n > 1).unwrap_or(usize::MAX));
+    }
+    if least == 2 { "  " } else { "    " }
+}
+
+pub fn utf16_len(text: &str) -> usize {
     // Plain ASCII, which is most text, needs no counting.
     if text.is_ascii() { text.len() } else { text.encode_utf16().count() }
 }
 
 /// Byte offset of a UTF-16 offset. One inside a character moves to its start,
 /// or to its end with `round_up`.
-fn byte_offset(text: &str, utf16: usize, round_up: bool) -> usize {
+pub fn byte_offset(text: &str, utf16: usize, round_up: bool) -> usize {
     if text.is_ascii() {
         return utf16.min(text.len());
     }
@@ -314,5 +356,29 @@ mod tests {
             while b.redo().is_some() {}
             assert_eq!(b.text(), end);
         }
+    }
+
+    #[test]
+    fn an_input_method_makes_one_step() {
+        let mut b = TextBuffer::new("ab".into());
+        b.replace(1, 0, "x");
+        // Typing n, i, then choosing a character.
+        b.compose(2, 0, "n");
+        b.compose(2, 1, "ni");
+        b.compose(2, 2, "\u{4f60}");
+        b.break_group();
+        assert_eq!(b.text(), "ax\u{4f60}b");
+        b.undo();
+        assert!(["ab", "axb"].contains(&b.text()), "{}", b.text());
+        b.redo();
+        assert_eq!(b.text(), "ax\u{4f60}b");
+    }
+
+    #[test]
+    fn indents_like_the_file() {
+        assert_eq!(indent_unit("a\n\tb\n"), "\t");
+        assert_eq!(indent_unit("a:\n  b:\n    c\n"), "  ");
+        assert_eq!(indent_unit("a\n    b\n        c"), "    ");
+        assert_eq!(indent_unit("a\n b\n"), "    ");
     }
 }

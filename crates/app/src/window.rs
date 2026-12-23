@@ -3,37 +3,44 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use mdview_core::doc::Document;
+use mdview_core::files::{self, Eol, Loaded, ReadOnly};
 use mdview_core::highlight::lang_for_path;
-use mdview_core::kind::{FileKind, Target, resolve_link};
+use mdview_core::kind::{FileKind, Target, classify, resolve_link};
 use mdview_core::markdown;
-use mdview_core::tabs::{Tab, TabId, Tabs};
+use mdview_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
+use mdview_core::text::TextBuffer;
 use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSColorSpace,
-     NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+     NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
+use crate::alert::ask;
 use crate::decode::file_url;
+#[cfg(feature = "drive")]
+use crate::editor::EditorView;
+use crate::editor::{Editor, EditorEvent, Setup};
 use crate::files::kind_of;
 use crate::image_view::ImageView;
 #[cfg(feature = "drive")]
 use crate::images::Images;
 use crate::md_view::MdView;
 use crate::memory::release_soon;
-use crate::render::{DETAILS_LINK, RenderOptions, color, render, render_text};
+use crate::render::{DETAILS_LINK, RenderOptions, color, render};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::toast::Toast;
 
 pub struct Window {
+    this: Weak<Window>,
     ns: Retained<NSWindow>,
     bar: Retained<TabBar>,
     split: Retained<NSSplitView>,
@@ -42,6 +49,8 @@ pub struct Window {
     /// Exists only while an image is shown, because even a hidden view keeps
     /// the memory of its picture.
     image: RefCell<Option<Retained<ImageView>>>,
+    /// Exists only while raw text is shown.
+    editor: RefCell<Option<Editor>>,
     toast: Toast,
     tabs: RefCell<Tabs>,
     /// The tab whose content is in the view.
@@ -102,14 +111,16 @@ impl Window {
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
         split.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
 
-        let window = Rc::new(Self {
+        let window = Rc::new_cyclic(|this| Self {
             ns,
             bar,
             split,
             sidebar,
             md,
             image: RefCell::default(),
+            editor: RefCell::default(),
             toast: Toast::default(),
+            this: this.clone(),
             tabs: RefCell::default(),
             shown: Cell::default(),
             open_details: RefCell::default(),
@@ -182,15 +193,30 @@ impl Window {
     /// Closes the tabs of a file, or of everything in a folder.
     fn close_inside(&self, path: &Path) {
         self.remember_place();
-        let ids: Vec<_> = self.tabs.borrow().iter().filter(|t| t.path.starts_with(path)).map(|t| t.id).collect();
-        for id in ids {
-            self.tabs.borrow_mut().close(id);
+        let mut tabs = self.tabs.borrow_mut();
+        let ids: Vec<_> = tabs.iter().filter(|t| t.path.starts_with(path)).map(|t| (t.id, t.is_dirty())).collect();
+        for (id, is_dirty) in ids {
+            // Edits that are nowhere else stay, and can be saved again.
+            if is_dirty {
+                tabs.get_mut(id).expect("just listed").deleted = true;
+            } else {
+                tabs.close(id);
+            }
         }
+        drop(tabs);
         self.refresh();
     }
 
     pub fn show(&self) {
         self.ns.makeKeyAndOrderFront(None);
+    }
+
+    pub fn set_delegate(&self, delegate: &ProtocolObject<dyn NSWindowDelegate>) {
+        self.ns.setDelegate(Some(delegate));
+    }
+
+    pub fn is(&self, ns: &NSWindow) -> bool {
+        std::ptr::eq(&*self.ns, ns)
     }
 
     pub fn is_key(&self) -> bool {
@@ -230,6 +256,9 @@ impl Window {
     }
 
     fn close(&self, id: TabId) {
+        if !self.may_close(id) {
+            return;
+        }
         self.remember_place();
         self.tabs.borrow_mut().close(id);
         self.refresh();
@@ -245,11 +274,123 @@ impl Window {
         self.refresh();
     }
 
+    /// Asks what to do with unsaved edits. Returns whether the tab may close.
+    fn may_close(&self, id: TabId) -> bool {
+        let is_dirty = self.tabs.borrow().iter().any(|t| t.id == id && t.is_dirty());
+        if !is_dirty {
+            return true;
+        }
+        // Show what the question is about.
+        self.tabs.borrow_mut().activate(id);
+        self.refresh();
+        let name = self.tabs.borrow().active().map_or(String::new(), |t| file_name(&t.path));
+        let question = format!("Do you want to save the changes you made to {name}?");
+        match ask(self.ns.mtm(), &question, "Your changes will be lost if you don't save them.", &["Save", "Don't Save", "Cancel"]) {
+            0 => self.save(id),
+            1 => true,
+            _ => false,
+        }
+    }
+
+    /// Asks about every tab with unsaved edits. Returns whether all may go.
+    pub fn may_close_all(&self) -> bool {
+        let ids: Vec<_> = self.tabs.borrow().iter().map(|t| t.id).collect();
+        ids.into_iter().all(|id| self.may_close(id))
+    }
+
+    pub fn save_active(&self) {
+        let id = self.tabs.borrow().active().map(|t| t.id);
+        if let Some(id) = id {
+            self.save(id);
+        }
+    }
+
+    /// Writes unsaved edits to disk. Returns false if that failed.
+    fn save(&self, id: TabId) -> bool {
+        let mut tabs = self.tabs.borrow_mut();
+        let Some(tab) = tabs.get_mut(id).filter(|t| t.is_dirty() || t.deleted) else { return true };
+        let Some(file) = &mut tab.file else { return true };
+        let saved = files::save(&tab.path, file.buffer.text(), file.bom);
+        let name = file_name(&tab.path);
+        if let Ok(stamp) = saved {
+            file.stamp = stamp;
+            file.buffer.mark_saved();
+            tab.temporary = false;
+            tab.deleted = false;
+        }
+        drop(tabs);
+        self.update_labels();
+        if let Err(error) = saved {
+            self.notify(&format!("Couldn't save {name}: {error}"), None);
+            return false;
+        }
+        true
+    }
+
+    /// Switches markdown between rendered and raw text, at the same place.
+    pub fn toggle_raw(&self) {
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let Some(tab) = tabs.active_mut().filter(|t| kind_by_name(&t.path) == FileKind::Markdown) else { return };
+            tab.mode = if tab.mode == Mode::Raw { Mode::Rendered } else { Mode::Raw };
+        }
+        self.reload();
+        self.focus_content();
+    }
+
+    fn focus_content(&self) {
+        match &*self.editor.borrow() {
+            Some(editor) => self.ns.makeFirstResponder(Some(editor.text_view())),
+            None => self.ns.makeFirstResponder(Some(self.md.page())),
+        };
+    }
+
+    fn edited(&self, event: EditorEvent) {
+        let mut tabs = self.tabs.borrow_mut();
+        let Some(tab) = tabs.active_mut() else { return };
+        let Some(file) = &mut tab.file else { return };
+        let was_dirty = file.buffer.is_dirty();
+        let undone = match event {
+            EditorEvent::Typed(t) => {
+                if t.composing {
+                    file.buffer.compose(t.at, t.removed, &t.inserted);
+                } else {
+                    file.buffer.replace(t.at, t.removed, &t.inserted);
+                }
+                None
+            }
+            EditorEvent::Undo => file.buffer.undo(),
+            EditorEvent::Redo => file.buffer.redo(),
+        };
+        let is_new = file.buffer.is_dirty() != was_dirty || tab.temporary;
+        tab.temporary = false;
+        drop(tabs);
+        if let (Some(edit), Some(editor)) = (undone, &*self.editor.borrow()) {
+            editor.apply(&edit);
+        }
+        if is_new {
+            self.update_labels();
+        }
+    }
+
+    /// Byte offset in the source of what is at the top of the content.
+    fn place(&self) -> usize {
+        self.editor.borrow().as_ref().map_or_else(|| self.md.anchor(), Editor::anchor)
+    }
+
+    fn go_to(&self, anchor: usize) {
+        match &*self.editor.borrow() {
+            Some(editor) => editor.scroll_to_anchor(anchor),
+            None => self.md.scroll_to_anchor(anchor),
+        }
+    }
+
     /// Notes how far the shown tab is scrolled, before its content goes away.
     fn remember_place(&self) {
         let mut tabs = self.tabs.borrow_mut();
         if let Some(tab) = self.shown.get().and_then(|id| tabs.get_mut(id)) {
-            tab.anchor = self.md.anchor();
+            tab.anchor = self.place();
+            tab.file.take_if(|f| !f.buffer.is_dirty() && !f.buffer.has_history());
         }
     }
 
@@ -261,53 +402,144 @@ impl Window {
             // The old content goes first, so two documents are never held at once.
             self.md.clear();
             self.drop_image();
+            self.drop_editor();
             self.open_details.borrow_mut().clear();
             self.shown.set(active);
             self.load();
-            self.md.scroll_to_anchor(self.tabs.borrow().active().map_or(0, |t| t.anchor));
+            let anchor = self.tabs.borrow().active().map_or(0, |t| t.anchor);
+            self.go_to(anchor);
             release_soon();
         }
         if let Some(tab) = self.tabs.borrow().active() {
             self.sidebar.show_path(&tab.path, false);
         }
+        self.update_labels();
+    }
+
+    fn update_labels(&self) {
         let tabs = self.tabs.borrow();
         let label = |t: &Tab| {
             let (name, hint) = tabs.label(t);
-            TabLabel { id: t.id, name, hint, temporary: t.temporary, active: Some(t.id) == self.shown.get() }
+            TabLabel {
+                id: t.id,
+                name,
+                hint,
+                temporary: t.temporary,
+                active: Some(t.id) == self.shown.get(),
+                dirty: t.is_dirty(),
+                deleted: t.deleted,
+            }
         };
         self.bar.set_labels(tabs.iter().map(label).collect());
+        self.ns.setDocumentEdited(tabs.iter().any(Tab::is_dirty));
     }
 
-    /// Reads and renders the active tab's file.
+    /// Shows the content of the active tab, from memory if it is being edited.
     fn load(&self) {
-        let Some(path) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
-        let kind = kind_of(&path);
-        if matches!(kind, Ok(FileKind::Image)) && self.show_image(&path) {
-            return;
+        let Some((path, mode, is_open)) = self.tabs.borrow().active().map(|t| (t.path.clone(), t.mode, t.file.is_some())) else { return };
+        // A deleted file may still be open with unsaved edits.
+        let kind = if is_open { Ok(kind_by_name(&path)) } else { kind_of(&path) };
+        let kind = match kind {
+            Ok(FileKind::Image) if self.show_image(&path) => return,
+            Ok(kind @ (FileKind::Markdown | FileKind::Text)) => kind,
+            Ok(_) if is_open => FileKind::Text,
+            Ok(_) => return self.show_markdown(&path, &Document::message("Mdview can't show this file.")),
+            Err(_) => return self.show_markdown(&path, &Document::message("This file can't be read.")),
+        };
+        let is_raw = kind == FileKind::Text || mode == Mode::Raw;
+        let mut read_only = None;
+        if !is_open {
+            match files::load(&path) {
+                Ok(Loaded::Editable { text, eol, bom, stamp }) => {
+                    let file = OpenFile { buffer: TextBuffer::new(text), eol, bom, stamp };
+                    self.tabs.borrow_mut().active_mut().expect("checked above").file = Some(file);
+                }
+                Ok(Loaded::ReadOnly { text, reason }) => {
+                    self.notify(match reason {
+                        ReadOnly::TooLarge => "Read-only: showing the first 5MB",
+                        ReadOnly::NotUtf8 => "Read-only: not valid UTF-8",
+                    }, None);
+                    read_only = Some(text);
+                }
+                Err(_) => return self.show_markdown(&path, &Document::message("This file can't be read.")),
+            }
         }
+        {
+            let tabs = self.tabs.borrow();
+            let file = tabs.active().and_then(|t| t.file.as_ref());
+            let text = read_only.as_deref().or(file.map(|f| f.buffer.text())).unwrap_or("");
+            if is_raw {
+                let lang = lang_for_path(&path);
+                self.show_editor(text, Setup {
+                    eol: file.map_or(Eol::Lf, |f| f.eol),
+                    lang,
+                    zoom: self.zoom.get(),
+                    editable: read_only.is_none(),
+                    wraps: matches!(lang, None | Some("markdown")),
+                });
+            } else {
+                self.drop_editor();
+                self.show_markdown(&path, &markdown::parse(text));
+            }
+        }
+        if !is_raw && let Some(tab) = self.tabs.borrow_mut().active_mut() {
+            // Rendering is all that needed the text.
+            tab.file.take_if(|f| !f.buffer.is_dirty() && !f.buffer.has_history());
+        }
+    }
+
+    fn show_markdown(&self, path: &Path, doc: &Document) {
         let options = RenderOptions {
             zoom: self.zoom.get(),
             open_details: &self.open_details.borrow(),
             base_dir: path.parent().unwrap_or(Path::new("/")),
             images: self.md.images(),
         };
-        let doc = match (kind, std::fs::read(&path)) {
-            (Ok(FileKind::Markdown), Ok(bytes)) => markdown::parse(&String::from_utf8_lossy(&bytes)),
-            (Ok(FileKind::Text), Ok(bytes)) => {
-                let text = String::from_utf8_lossy(&bytes);
-                return self.md.show(render_text(&text, lang_for_path(&path), &options));
-            }
-            (Ok(_), Ok(_)) => Document::message("Mdview can't show this file."),
-            _ => Document::message("This file can't be read."),
-        };
-        self.md.show(render(&doc, &options));
+        self.md.show(render(doc, &options));
     }
 
-    /// Renders the shown tab again and stays at the same place.
+    fn show_editor(&self, text: &str, setup: Setup) {
+        self.drop_editor();
+        self.md.clear();
+        let page = self.md.view();
+        let window = self.this.clone();
+        let editor = Editor::new(self.ns.mtm(), page.frame(), text, setup, move |event| {
+            if let Some(window) = window.upgrade() {
+                window.edited(event);
+            }
+        });
+        self.cover_page(editor.view());
+        *self.editor.borrow_mut() = Some(editor);
+    }
+
+    fn drop_editor(&self) {
+        if let Some(editor) = self.editor.borrow_mut().take() {
+            editor.view().removeFromSuperview();
+            self.md.view().setHidden(false);
+        }
+    }
+
+    /// Puts a view where the rendered page is, and hides that.
+    fn cover_page(&self, view: &NSView) {
+        let page = self.md.view();
+        view.setAutoresizingMask(page.autoresizingMask());
+        if let Some(content) = unsafe { page.superview() } {
+            content.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Above, Some(page));
+        }
+        page.setHidden(true);
+    }
+
+    /// Shows the content of the active tab again and stays at the same place.
     fn reload(&self) {
-        let anchor = self.md.anchor();
+        let anchor = self.place();
+        let selection = self.editor.borrow().as_ref().map(|e| e.text_view().selectedRange());
         self.load();
-        self.md.scroll_to_anchor(anchor);
+        self.go_to(anchor);
+        if let (Some(selection), Some(editor)) = (selection, &*self.editor.borrow())
+            && selection.location + selection.length <= editor.text_view().string().length()
+        {
+            editor.text_view().setSelectedRange(selection);
+        }
     }
 
     /// Fills the tab with an image. Returns false if the file is not one.
@@ -315,10 +547,10 @@ impl Window {
         self.drop_image();
         let page = self.md.view();
         let view = ImageView::new(self.ns.mtm(), page.frame());
-        let Some(content) = (unsafe { page.superview() }).filter(|_| view.show(path)) else { return false };
-        view.setAutoresizingMask(page.autoresizingMask());
-        content.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Above, Some(page));
-        page.setHidden(true);
+        if !view.show(path) {
+            return false;
+        }
+        self.cover_page(&view);
         *self.image.borrow_mut() = Some(view);
         true
     }
@@ -327,8 +559,8 @@ impl Window {
         if let Some(view) = self.image.borrow_mut().take() {
             view.clear();
             view.removeFromSuperview();
+            self.md.view().setHidden(false);
         }
-        self.md.view().setHidden(false);
     }
 
     /// The image on screen, if the shown tab is one.
@@ -378,8 +610,11 @@ impl Window {
 
     /// Passes a find command to the page, wherever the keyboard focus is.
     pub fn find(&self, sender: Option<&AnyObject>) {
-        self.ns.makeFirstResponder(Some(self.md.page()));
-        unsafe { self.md.page().performTextFinderAction(sender) };
+        self.focus_content();
+        match &*self.editor.borrow() {
+            Some(editor) => unsafe { editor.text_view().performTextFinderAction(sender) },
+            None => unsafe { self.md.page().performTextFinderAction(sender) },
+        }
     }
 
     fn follow(&self, link: &str) {
@@ -433,7 +668,13 @@ impl Window {
 
     #[cfg(feature = "drive")]
     pub fn scroll_to(&self, anchor: usize) {
-        self.md.scroll_to_anchor(anchor);
+        self.go_to(anchor);
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn with_editor(&self, action: impl FnOnce(&EditorView)) {
+        let view = self.editor.borrow().as_ref().map(|e| e.text_view().retain());
+        action(&view.expect("raw text is on show"));
     }
 
     #[cfg(feature = "drive")]
@@ -464,14 +705,16 @@ impl Window {
     #[cfg(feature = "drive")]
     pub fn state(&self) -> serde_json::Value {
         let tabs = self.tabs.borrow();
-        let tab = |t: &Tab| serde_json::json!({ "path": t.path, "temporary": t.temporary });
+        let tab = |t: &Tab| serde_json::json!({
+            "path": t.path, "temporary": t.temporary, "dirty": t.is_dirty(), "deleted": t.deleted, "raw": t.mode == Mode::Raw,
+        });
         let images = self.images().counts();
         let image = self.shown_image();
         serde_json::json!({
             "tabs": tabs.iter().map(tab).collect::<Vec<_>>(),
             "active": tabs.active().map(|t| t.path.clone()),
-            "anchor": self.md.anchor(),
-            "text": self.md.text(),
+            "anchor": self.place(),
+            "text": self.editor.borrow().as_ref().map_or_else(|| self.md.text(), Editor::text),
             "height": self.md.height(),
             "page_width": self.md.page().text_width(),
             "tables": self.md.page().table_edges(),
@@ -499,4 +742,13 @@ impl Window {
 
 fn rect(width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// How a file is shown going by its name alone, for one that may be gone.
+fn kind_by_name(path: &Path) -> FileKind {
+    classify(path, b"", false)
 }

@@ -45,12 +45,12 @@ define_class!(
             if size.width == self.frame().size.width {
                 return unsafe { msg_send![super(self), setFrameSize: size] };
             }
-            let top = self.top_char();
+            let top = top_char(self);
             self.fit_tables(size.width);
             let () = unsafe { msg_send![super(self), setFrameSize: size] };
             self.lay_out();
             if let Some(top) = top {
-                self.scroll_to_char(top);
+                scroll_to_char(self, top);
             }
         }
 
@@ -128,28 +128,6 @@ impl PageView {
         layout.usedRectForTextContainer(&container).size.height
     }
 
-    /// The character at the top of the visible area. `None` at the very top.
-    pub fn top_char(&self) -> Option<usize> {
-        let top = self.visibleRect().origin.y - self.textContainerInset().height;
-        let (layout, container) = self.layout();
-        if top <= 0.0 || layout.numberOfGlyphs() == 0 {
-            return None;
-        }
-        // One point down, so a line that starts exactly at the top counts.
-        let glyph = layout.glyphIndexForPoint_inTextContainer(NSPoint::new(0.0, top + 1.0), &container);
-        Some(layout.characterIndexForGlyphAtIndex(glyph))
-    }
-
-    pub fn scroll_to_char(&self, char: usize) {
-        let (layout, _) = self.layout();
-        if char >= self.string().length() {
-            return;
-        }
-        let glyph = layout.glyphIndexForCharacterAtIndex(char);
-        let line = unsafe { layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut()) };
-        self.scrollPoint(NSPoint::new(0.0, line.origin.y + self.textContainerInset().height));
-    }
-
     /// The text in `range` as it should be pasted elsewhere.
     pub fn plain_text(&self, range: NSRange) -> String {
         let Some(storage) = (unsafe { self.textStorage() }) else { return String::new() };
@@ -181,6 +159,25 @@ impl PageView {
         }
         clean
     }
+}
+
+/// The character at the top of the visible area. `None` at the very top.
+pub fn top_char(view: &NSTextView) -> Option<usize> {
+    let top = view.visibleRect().origin.y - view.textContainerInset().height;
+    let (layout, container) = unsafe { (view.layoutManager()?, view.textContainer()?) };
+    if top <= 0.0 || layout.numberOfGlyphs() == 0 {
+        return None;
+    }
+    // One point down, so a line that starts exactly at the top counts.
+    let glyph = layout.glyphIndexForPoint_inTextContainer(NSPoint::new(0.0, top + 1.0), &container);
+    Some(layout.characterIndexForGlyphAtIndex(glyph))
+}
+
+pub fn scroll_to_char(view: &NSTextView, char: usize) {
+    let Some(layout) = (unsafe { view.layoutManager() }).filter(|_| char < view.string().length()) else { return };
+    let glyph = layout.glyphIndexForCharacterAtIndex(char);
+    let line = unsafe { layout.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, std::ptr::null_mut()) };
+    view.scrollPoint(NSPoint::new(0.0, line.origin.y + view.textContainerInset().height));
 }
 
 /// Whether the picture of a view on screen has 8 bits per color channel.

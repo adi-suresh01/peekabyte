@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::files::{Eol, FileStamp};
+use crate::text::TextBuffer;
+
 pub type TabId = u64;
 
 /// How many closed tabs can be brought back.
@@ -24,6 +27,24 @@ pub struct Tab {
     pub anchor: usize,
     /// The file no longer exists on disk.
     pub deleted: bool,
+    /// The text, while it is edited or has undo history.
+    pub file: Option<OpenFile>,
+}
+
+impl Tab {
+    pub fn is_dirty(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.buffer.is_dirty())
+    }
+}
+
+/// A text file in memory, and how it is stored on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenFile {
+    pub buffer: TextBuffer,
+    pub eol: Eol,
+    pub bom: bool,
+    /// The content on disk when it was loaded or saved.
+    pub stamp: FileStamp,
 }
 
 #[derive(Debug, Default)]
@@ -52,7 +73,7 @@ impl Tabs {
         self.last_id += 1;
         let id = self.last_id;
         let tab =
-            Tab { id, path: path.to_owned(), temporary, mode: Mode::Rendered, anchor: 0, deleted: false };
+            Tab { id, path: path.to_owned(), temporary, mode: Mode::Rendered, anchor: 0, deleted: false, file: None };
         let reused = if temporary { self.list.iter().position(|t| t.temporary) } else { None };
         if let Some(i) = reused {
             let old = std::mem::replace(&mut self.list[i], tab);
@@ -84,7 +105,8 @@ impl Tabs {
         let i = self.index(id)?;
         let tab = self.list.remove(i);
         self.recent.retain(|&r| r != id);
-        self.closed.push((i, tab.clone()));
+        // Its text and undo history end here.
+        self.closed.push((i, Tab { file: None, ..tab.clone() }));
         if self.closed.len() > CLOSED_LIMIT {
             self.closed.remove(0);
         }

@@ -13,7 +13,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize};
 
 use crate::images::Images;
-use crate::page::{PageLayout, PageView};
+use crate::page::{PageLayout, PageView, scroll_to_char, top_char};
 use crate::render::{Rendered, color};
 
 const SIDE_PADDING: f64 = 26.0;
@@ -108,7 +108,7 @@ impl MdView {
 
     /// Source offset of whatever is at the top of the view.
     pub fn anchor(&self) -> usize {
-        let Some(char) = self.page.top_char() else { return 0 };
+        let Some(char) = top_char(&self.page) else { return 0 };
         let blocks = &self.shown.borrow().blocks;
         let at = blocks.partition_point(|b| b.text.location <= char).saturating_sub(1);
         blocks.get(at).map_or(0, |b| {
@@ -123,7 +123,7 @@ impl MdView {
             return self.page.scrollPoint(NSPoint::new(0.0, 0.0));
         };
         let inside = anchor.saturating_sub(b.src.start).min(b.src.len());
-        self.page.scroll_to_char(b.text.location + scale(inside, b.src.len(), b.text.length.saturating_sub(1)));
+        scroll_to_char(&self.page, b.text.location + scale(inside, b.src.len(), b.text.length.saturating_sub(1)));
     }
 
     /// Scrolls to a heading or footnote by its link name.
@@ -131,7 +131,7 @@ impl MdView {
         let anchors = &self.shown.borrow().anchors;
         let find = |name: &str| anchors.iter().find(|(n, _)| n == name);
         if let Some((_, char)) = find(name).or_else(|| find(&name.to_lowercase())) {
-            self.page.scroll_to_char(*char);
+            scroll_to_char(&self.page, *char);
         }
     }
 

@@ -1,15 +1,17 @@
 //! Test driver: runs commands from the file named by `MDVIEW_DRIVE`, one per
 //! line, on the main thread. Only built with the `drive` feature.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use objc2::{DefinedClass, MainThreadOnly, sel};
+use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSTextFinderAction, NSView,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSTimer};
+use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
 
 use crate::AppDelegate;
 
@@ -25,6 +27,7 @@ pub fn start(app: &AppDelegate) {
     let script = std::fs::read_to_string(&script).expect("MDVIEW_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
     *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None });
+    ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
             0.01,
@@ -34,6 +37,25 @@ pub fn start(app: &AppDelegate) {
             true,
         );
     }
+}
+
+thread_local! {
+    /// Answers for the questions to come. `None` while no script is running.
+    static ANSWERS: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
+}
+
+/// The button a script chose. Without an answer, edits are given up, so that a
+/// script can always end.
+pub fn answer(buttons: &[&str]) -> Option<usize> {
+    let answer = ANSWERS.with_borrow_mut(|a| a.as_mut().map(VecDeque::pop_front))?;
+    let title = match answer.as_deref() {
+        Some("save") => "Save",
+        Some("overwrite") => "Overwrite",
+        Some("reload") => "Reload from Disk",
+        Some("cancel") => "Cancel",
+        _ => "Don't Save",
+    };
+    Some(buttons.iter().position(|b| *b == title).unwrap_or(buttons.len() - 1))
 }
 
 /// Runs at most one command, so the app draws between commands.
@@ -92,6 +114,28 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             window.find(Some(&item));
         }
         "folder" => window.set_folder(Path::new(arg)),
+        "toggle" => window.toggle_raw(),
+        "save" => window.save_active(),
+        "answer" => ANSWERS.with_borrow_mut(|a| a.get_or_insert_default().push_back(arg.to_owned())),
+        "cursor" => window.with_editor(|e| {
+            e.setSelectedRange(NSRange::new(arg.parse().expect("cursor takes an offset"), 0));
+        }),
+        // One character at a time, as from a keyboard. `\\n` is Return.
+        "type" => window.with_editor(|e| {
+            for (i, line) in arg.split("\\n").enumerate() {
+                if i > 0 {
+                    let () = unsafe { msg_send![e, doCommandBySelector: sel!(insertNewline:)] };
+                }
+                line.chars().filter(|_| e.isEditable()).for_each(|c| e.insert(&c.to_string()));
+            }
+        }),
+        "paste" => window.with_editor(|e| e.insert(&arg.replace("\\r", "\r").replace("\\n", "\n"))),
+        "undo" => window.with_editor(|e| {
+            let () = unsafe { msg_send![e, undo: None::<&AnyObject>] };
+        }),
+        "redo" => window.with_editor(|e| {
+            let () = unsafe { msg_send![e, redo: None::<&AnyObject>] };
+        }),
         "sidebar" => window.toggle_sidebar(),
         "click" => window.sidebar().click_path(&place(arg), true),
         "double-click" => window.sidebar().click_path(&place(arg), false),

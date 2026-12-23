@@ -19,11 +19,18 @@ pub fn install(mtm: MainThreadMarker) {
             item(mtm, "Quit Mdview", sel!(terminate:), "q", COMMAND),
         ]),
         ("File", vec![
+            item(mtm, "Save", sel!(saveTab:), "s", COMMAND),
+            separator(mtm),
             item(mtm, "Close Tab", sel!(closeTab:), "w", COMMAND),
             item(mtm, "Reopen Closed Tab", sel!(reopenTab:), "t", COMMAND | SHIFT),
         ]),
         ("Edit", vec![
+            item(mtm, "Undo", sel!(undo:), "z", COMMAND),
+            item(mtm, "Redo", sel!(redo:), "z", COMMAND | SHIFT),
+            separator(mtm),
+            item(mtm, "Cut", sel!(cut:), "x", COMMAND),
             item(mtm, "Copy", sel!(copy:), "c", COMMAND),
+            item(mtm, "Paste", sel!(paste:), "v", COMMAND),
             item(mtm, "Select All", sel!(selectAll:), "a", COMMAND),
             separator(mtm),
             find(mtm, "Find\u{2026}", "f", COMMAND, NSTextFinderAction::ShowFindInterface),
@@ -31,6 +38,8 @@ pub fn install(mtm: MainThreadMarker) {
             find(mtm, "Find Previous", "g", COMMAND | SHIFT, NSTextFinderAction::PreviousMatch),
         ]),
         ("View", vec![
+            item(mtm, "Edit or Preview Markdown", sel!(toggleRaw:), "v", COMMAND | SHIFT),
+            separator(mtm),
             item(mtm, "Show or Hide Sidebar", sel!(toggleFileList:), "b", COMMAND),
             item(mtm, "Explorer", sel!(focusFileList:), "e", COMMAND | SHIFT),
             separator(mtm),

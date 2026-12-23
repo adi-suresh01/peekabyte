@@ -448,3 +448,110 @@ fn names_are_typed_in_place() {
     let s = folder.drive("folder .\ntype-name z.md b.md\nwait 50");
     assert_eq!((s["notice"].as_str(), tree(&s).len()), (Some("This name is already taken"), 4));
 }
+
+#[test]
+fn edit_save_round_trip() {
+    let folder = Folder::new(&[("a.md", "# old\n")]);
+    let s = folder.drive("open-temp a.md\ntoggle\ntype X\nsave");
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "X# old\n");
+    assert_eq!((&s["tabs"][0]["dirty"], &s["tabs"][0]["temporary"]), (&false.into(), &false.into()));
+}
+
+#[test]
+fn rendered_view_shows_unsaved_edits() {
+    let folder = Folder::new(&[("a.md", "old\n")]);
+    let s = folder.drive("open a.md\ntoggle\ntype NEW \ntoggle");
+    assert_eq!((s["text"].as_str(), &s["tabs"][0]["dirty"]), (Some("NEW old\n"), &true.into()));
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "old\n");
+}
+
+#[test]
+fn undo_survives_tab_and_mode_switches() {
+    let folder = Folder::new(&[("a.md", "old\n"), ("b.md", "b")]);
+    let typed = "open a.md\ntoggle\ntype X\nopen b.md\nactivate a.md\ntoggle\ntoggle\nundo";
+    let s = folder.drive(typed);
+    assert_eq!((s["text"].as_str(), &s["tabs"][0]["dirty"]), (Some("old\n"), &false.into()));
+    assert_eq!(folder.drive(&format!("{typed}\nredo"))["text"], "Xold\n");
+}
+
+#[test]
+fn line_endings_follow_the_file() {
+    let folder = Folder::new(&[("a.md", "a\r\n"), ("b.txt", "b\n"), ("c.py", "  if x:\n")]);
+    folder.drive("open a.md\ntoggle\ntype x\\n\nsave\nopen b.txt\npaste 1\\r\\n2\\r\\n\nsave");
+    assert_eq!(std::fs::read(folder.path("a.md")).unwrap(), b"x\r\na\r\n");
+    assert_eq!(std::fs::read(folder.path("b.txt")).unwrap(), b"1\n2\nb\n");
+    // A new line starts as far in as the one before.
+    let s = folder.drive("open c.py\ncursor 7\ntype \\ny");
+    assert_eq!(s["text"], "  if x:\n  y\n");
+}
+
+#[test]
+fn typing_is_never_changed_behind_your_back() {
+    let folder = Folder::new(&[("a.txt", "")]);
+    let words = "\"it's\" -- teh (c) ... http://a.com ";
+    folder.drive(&format!("open a.txt\ntype {words}\nwait 300\nsave"));
+    assert_eq!(std::fs::read_to_string(folder.path("a.txt")).unwrap(), words);
+}
+
+#[test]
+fn closing_unsaved_edits_asks() {
+    let folder = Folder::new(&[("a.md", "old")]);
+    let close = |answer: &str| folder.drive(&format!("open a.md\ntoggle\ntype X\nanswer {answer}\nclose"));
+    let s = close("cancel");
+    assert_eq!((names(&s), &s["tabs"][0]["dirty"], s["text"].as_str()), (vec!["a.md"], &true.into(), Some("Xold")));
+    assert_eq!(names(&close("discard")).len(), 0);
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "old");
+    assert_eq!(names(&close("save")).len(), 0);
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "Xold");
+}
+
+#[test]
+fn quitting_with_unsaved_edits_asks() {
+    let folder = Folder::new(&[("a.md", "old"), ("b.md", "old")]);
+    let edit = "open a.md\ntoggle\ntype X\nopen b.md\ntoggle\ntype Y";
+    // Cancelled, so the app is still there to report its state.
+    let s = folder.drive(&format!("{edit}\nanswer save\nanswer cancel\nquit\nwait 100\nanswer discard"));
+    assert_eq!(names(&s), ["a.md", "b.md"]);
+    assert_eq!((&s["tabs"][0]["dirty"], &s["tabs"][1]["dirty"]), (&false.into(), &true.into()));
+    let read = |name: &str| std::fs::read_to_string(folder.path(name)).unwrap();
+    assert_eq!((read("a.md"), read("b.md")), ("Xold".into(), "old".into()));
+}
+
+#[test]
+fn a_failed_save_keeps_the_edits() {
+    let folder = Folder::new(&[("a.md", "old")]);
+    std::fs::set_permissions(folder.path("a.md"), std::fs::Permissions::from_mode(0o444)).unwrap();
+    let s = folder.drive("open a.md\ntoggle\ntype X\nsave\nanswer discard");
+    assert!(s["notice"].as_str().unwrap().starts_with("Couldn't save a.md: "), "{s}");
+    assert_eq!((s["text"].as_str(), &s["tabs"][0]["dirty"]), (Some("Xold"), &true.into()));
+}
+
+#[test]
+fn toggle_keeps_the_place() {
+    let page: String = (0..400).map(|i| format!("## Part {i}\n\nSome *words* and `code` in part {i}.\n\n")).collect();
+    let folder = Folder::new(&[("a.md", &page)]);
+    for script in ["toggle", "toggle\ntoggle"] {
+        let s = folder.drive(&format!("open a.md\nscroll-to 10000\n{script}"));
+        let at = s["anchor"].as_u64().unwrap();
+        assert!((9_900..10_100).contains(&at), "{script}: {at}");
+    }
+}
+
+#[test]
+fn files_that_cant_be_edited_say_so() {
+    let folder = Folder::new(&[("a.txt", "x")]);
+    std::fs::write(folder.path("latin.txt"), b"caf\xe9").unwrap();
+    std::fs::write(folder.path("big.txt"), "0123456789\n".repeat(500_000)).unwrap();
+    let s = folder.drive("open latin.txt\ntype X");
+    assert_eq!((s["notice"].as_str(), s["text"].as_str()), (Some("Read-only: not valid UTF-8"), Some("caf\u{fffd}")));
+    let s = folder.drive("open big.txt\ntype X\nsave");
+    assert_eq!(s["notice"], "Read-only: showing the first 5MB");
+    assert_eq!((&s["tabs"][0]["dirty"], s["text"].as_str().unwrap().len()), (&false.into(), 5 << 20));
+}
+
+#[test]
+fn trashing_a_file_keeps_its_unsaved_edits() {
+    let folder = Folder::new(&[("a.md", "old"), ("b.md", "b")]);
+    let s = folder.drive("folder .\nopen a.md\ntoggle\ntype X\ntrash a.md\nanswer discard");
+    assert_eq!((names(&s), s["text"].as_str()), (vec!["a.md"], Some("Xold")));
+}

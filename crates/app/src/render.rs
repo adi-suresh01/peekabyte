@@ -78,14 +78,6 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
     Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables }
 }
 
-/// Shows a file that is not markdown as it is, with colors for code.
-pub fn render_text(text: &str, lang: Option<&str>, options: &RenderOptions) -> Rendered {
-    let mut r = Renderer::new(options);
-    r.code_text(lang, text, Look { line_height: CODE_LINE_HEIGHT, ..BODY }, &Place::default());
-    let all = BlockPlace { text: NSRange::new(0, r.len), src: 0..text.len() };
-    Rendered { text: r.out, blocks: vec![all], anchors: Vec::new(), tables: Vec::new() }
-}
-
 pub fn color(c: Rgba) -> Retained<NSColor> {
     let part = |v: u8| f64::from(v) / 255.0;
     NSColor::colorWithSRGBRed_green_blue_alpha(part(c.0), part(c.1), part(c.2), part(c.3))
@@ -295,10 +287,7 @@ impl<'a> Renderer<'a> {
             self.width(&frame, CODE_PADDING, NSTextBlockLayer::Padding, edge);
         }
         // One box shared by every line; a box per line would be drawn per line.
-        self.code_text(lang, text, Look { line_height: CODE_LINE_HEIGHT, ..BODY }, &inside(place, frame));
-    }
-
-    fn code_text(&mut self, lang: Option<&str>, text: &str, look: Look, place: &Place) {
+        let (look, place) = (Look { line_height: CODE_LINE_HEIGHT, ..BODY }, &inside(place, frame));
         let start = self.len;
         self.push(text);
         self.push("\n");
@@ -723,7 +712,7 @@ fn column_widths(columns: &[(f64, f64)], room: f64) -> Vec<f64> {
     columns.iter().map(|c| c.0.min(cap)).collect()
 }
 
-fn token_color(kind: TokenKind) -> Rgba {
+pub fn token_color(kind: TokenKind) -> Rgba {
     let c = &DARK_MODERN.code;
     match kind {
         TokenKind::Comment => c.comment,

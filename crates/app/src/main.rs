@@ -1,7 +1,9 @@
 //! Mdview: a lightweight markdown viewer for macOS.
 
+mod alert;
 mod decode;
 mod download;
+mod editor;
 #[cfg(feature = "drive")]
 mod drive;
 mod files;
@@ -26,10 +28,13 @@ use std::rc::Rc;
 #[cfg(feature = "drive")]
 use std::time::Instant;
 
+use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSWindow, NSWindowDelegate,
+};
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
 use window::Window;
@@ -55,10 +60,39 @@ define_class!(
 
     unsafe impl NSObjectProtocol for AppDelegate {}
 
+    unsafe impl NSWindowDelegate for AppDelegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, ns: &NSWindow) -> bool {
+            let window = self.ivars().windows.borrow().iter().find(|w| w.is(ns)).cloned();
+            window.is_none_or(|w| w.may_close_all())
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, notification: &NSNotification) {
+            let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
+            // Dropped after this event, because AppKit still uses the window now.
+            let (closed, open) = self.ivars().windows.take().into_iter().partition(|w| ns.as_ref().is_some_and(|ns| w.is(ns)));
+            *self.ivars().windows.borrow_mut() = open;
+            let closed: Vec<Rc<Window>> = closed;
+            let closed = MainThreadBound::new(closed, self.mtm());
+            DispatchQueue::main().exec_async(move || drop(closed));
+        }
+    }
+
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _: &NSNotification) {
             self.launch();
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_quit(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            let windows = self.ivars().windows.borrow().clone();
+            if windows.iter().all(|w| w.may_close_all()) {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -77,6 +111,16 @@ define_class!(
         #[unsafe(method(reopenTab:))]
         fn reopen_tab(&self, _: Option<&AnyObject>) {
             self.with_front(Window::reopen_tab);
+        }
+
+        #[unsafe(method(saveTab:))]
+        fn save_tab(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::save_active);
+        }
+
+        #[unsafe(method(toggleRaw:))]
+        fn toggle_raw(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::toggle_raw);
         }
 
         #[unsafe(method(findInFile:))]
@@ -154,6 +198,7 @@ impl AppDelegate {
         let mtm = self.mtm();
         menu::install(mtm);
         let window = Window::new(mtm);
+        window.set_delegate(ProtocolObject::from_ref(self));
         self.ivars().windows.borrow_mut().push(window.clone());
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
             if path.is_dir() {
