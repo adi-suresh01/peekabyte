@@ -15,6 +15,7 @@ mod menu;
 mod page;
 mod render;
 mod sidebar;
+mod support;
 mod tabbar;
 mod text_box;
 mod toast;
@@ -30,11 +31,12 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use dispatch2::{DispatchQueue, MainThreadBound};
+use mdview_core::session::{Session, WindowState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSWindow, NSWindowDelegate,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSModalResponseOK, NSOpenPanel, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
@@ -71,10 +73,14 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, notification: &NSNotification) {
             let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
+            if self.ivars().windows.borrow().len() == 1 {
+                self.save_session();
+            }
             // Dropped after this event, because AppKit still uses the window now.
             let (closed, open) = self.ivars().windows.take().into_iter().partition(|w| ns.as_ref().is_some_and(|ns| w.is(ns)));
             *self.ivars().windows.borrow_mut() = open;
             let closed: Vec<Rc<Window>> = closed;
+            closed.iter().for_each(|w| w.forget_copies());
             let closed = MainThreadBound::new(closed, self.mtm());
             DispatchQueue::main().exec_async(move || drop(closed));
         }
@@ -90,6 +96,9 @@ define_class!(
         fn should_quit(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             let windows = self.ivars().windows.borrow().clone();
             if windows.iter().all(|w| w.may_close_all()) {
+                self.save_session();
+                windows.iter().for_each(|w| w.forget_copies());
+                support::finish();
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
@@ -112,6 +121,19 @@ define_class!(
         #[unsafe(method(reopenTab:))]
         fn reopen_tab(&self, _: Option<&AnyObject>) {
             self.with_front(Window::reopen_tab);
+        }
+
+        #[unsafe(method(openFolder:))]
+        fn open_folder(&self, _: Option<&AnyObject>) {
+            let panel = NSOpenPanel::openPanel(self.mtm());
+            panel.setCanChooseDirectories(true);
+            panel.setCanChooseFiles(true);
+            if panel.runModal() != NSModalResponseOK {
+                return;
+            }
+            if let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) {
+                self.with_front(|w| if path.is_dir() { w.set_folder(&path) } else { w.open(&path, false) });
+            }
         }
 
         #[unsafe(method(saveTab:))]
@@ -198,22 +220,53 @@ impl AppDelegate {
     fn launch(&self) {
         let mtm = self.mtm();
         menu::install(mtm);
-        let window = Window::new(mtm);
-        window.set_delegate(ProtocolObject::from_ref(self));
-        self.ivars().windows.borrow_mut().push(window.clone());
+        let session = support::dir().map(Session::load).unwrap_or_default();
+        self.ivars().zoom_percent.set(((session.zoom * 100.0).round() as i32).clamp(50, 300));
+        let mut copies = support::copies();
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
+            let window = self.new_window();
             if path.is_dir() {
                 window.set_folder(&path);
             } else {
                 window.open(&path, false);
             }
+        } else {
+            for state in &session.windows {
+                // Edits go back to the window of their folder.
+                let folder = state.folder.as_deref();
+                let (own, rest) = copies.into_iter().partition(|c| folder.is_some_and(|f| c.path.starts_with(f)));
+                copies = rest;
+                self.new_window().restore(state, own);
+            }
         }
-        window.show();
+        if !copies.is_empty() || self.ivars().windows.borrow().is_empty() {
+            let window = self.front().unwrap_or_else(|| self.new_window());
+            window.restore(&WindowState::default(), copies);
+        }
+        for window in &*self.ivars().windows.borrow() {
+            window.show();
+        }
         // Test runs stay in the background so they do not steal the keyboard.
         #[cfg(not(feature = "drive"))]
         NSApplication::sharedApplication(mtm).activate();
         #[cfg(feature = "drive")]
         drive::start(self);
+    }
+
+    fn new_window(&self) -> Rc<Window> {
+        let window = Window::new(self.mtm(), f64::from(self.ivars().zoom_percent.get()) / 100.0);
+        window.set_delegate(ProtocolObject::from_ref(self));
+        self.ivars().windows.borrow_mut().push(window.clone());
+        window
+    }
+
+    /// Notes what is open, for the next launch.
+    fn save_session(&self) {
+        let windows: Vec<_> = self.ivars().windows.borrow().iter().map(|w| w.snapshot()).collect();
+        // The last window has just closed, and was noted before that.
+        if let Some(dir) = support::dir().filter(|_| !windows.is_empty()) {
+            let _ = Session { windows, zoom: f64::from(self.ivars().zoom_percent.get()) / 100.0 }.save(dir);
+        }
     }
 
     /// The window that commands go to.

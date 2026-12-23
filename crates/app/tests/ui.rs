@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-/// A temporary folder that is removed afterwards.
-struct Folder(PathBuf);
+/// A temporary folder that is removed afterwards. With the second field set, the
+/// app remembers its state between runs.
+struct Folder(PathBuf, bool);
 
 impl Folder {
     fn new(files: &[(&str, &str)]) -> Self {
@@ -25,7 +26,7 @@ impl Folder {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let folder = Self(dir);
+        let folder = Self(dir, false);
         std::fs::create_dir_all(folder.own("trash")).unwrap();
         folder
     }
@@ -45,11 +46,38 @@ impl Folder {
 
     /// Runs `script` in this folder and returns the state at the end.
     fn drive(&self, script: &str) -> Value {
+        let (status, state) = self.run(script);
+        assert!(status.success(), "the app failed ({status}): {script}");
+        serde_json::from_str(&std::fs::read_to_string(state).unwrap()).unwrap()
+    }
+
+    /// Starts the app, returns its state and kills it, so that unsaved edits stay.
+    fn peek(&self) -> Value {
+        let state = self.own("state.json");
+        self.run(&format!("wait 100\nstate {}\nkill", state.display()));
+        serde_json::from_str(&std::fs::read_to_string(state).unwrap()).unwrap()
+    }
+
+    /// Lets the app remember its state between runs.
+    fn remembering(mut self) -> Self {
+        self.1 = true;
+        self
+    }
+
+    fn copies(&self) -> usize {
+        std::fs::read_dir(self.own("support/unsaved")).map_or(0, Iterator::count)
+    }
+
+    fn run(&self, script: &str) -> (std::process::ExitStatus, PathBuf) {
         let state = self.own("state.json");
         let _ = std::fs::remove_file(&state);
         let commands = self.own("drive");
         std::fs::write(&commands, format!("{script}\nstate {}\nquit", state.display())).unwrap();
-        let mut app = Command::new(env!("CARGO_BIN_EXE_mdview"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mdview"));
+        if self.1 {
+            command.env("MDVIEW_SUPPORT_DIR", self.own("support"));
+        }
+        let mut app = command
             .current_dir(&self.0)
             .env("MDVIEW_DRIVE", &commands)
             .env("MDVIEW_TRASH", self.own("trash"))
@@ -67,8 +95,7 @@ impl Folder {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert!(status.success(), "the app failed ({status}): {script}");
-        serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap()
+        (status, state)
     }
 }
 
@@ -643,4 +670,83 @@ fn a_picture_that_changes_is_drawn_again() {
     assert!(s["image_edges"][0][1].as_f64().unwrap() > 100.0, "{}", s["image_edges"]);
     let s = folder.drive("open a.svg\nwait-images\ndelete a.svg\nwait 400");
     assert_eq!(s["tabs"][0]["deleted"], true);
+}
+
+#[test]
+fn edits_survive_a_kill() {
+    let folder = Folder::new(&[("a.md", "old\r\n"), ("b.md", "b")]).remembering();
+    let (status, _) = folder.run("folder .\nopen b.md\nopen a.md\ntoggle\ntype X\nwait 2500\nkill");
+    assert!(!status.success());
+    let s = folder.peek();
+    assert_eq!((names(&s), s["text"].as_str()), (vec!["b.md", "a.md"], Some("Xold\r\n")));
+    assert_eq!((&s["tabs"][1]["dirty"], &s["notice"]), (&true.into(), &Value::Null));
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "old\r\n");
+    // Still there after that second kill, and gone once saved.
+    folder.drive("save\nwait 300");
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "Xold\r\n");
+    assert_eq!(folder.copies(), 0);
+}
+
+#[test]
+fn nonstop_typing_is_copied_too() {
+    let folder = Folder::new(&[("a.md", "")]).remembering();
+    let typing = "type abc\nwait 300\n".repeat(12);
+    folder.run(&format!("open a.md\ntoggle\n{typing}kill"));
+    let s = folder.drive("wait 50");
+    assert!(s["text"].as_str().unwrap().len() >= 12, "{}", s["text"]);
+}
+
+#[test]
+fn copies_go_away_with_the_edits() {
+    let after = |end: &str| {
+        let folder = Folder::new(&[("a.md", "old")]).remembering();
+        folder.run(&format!("open a.md\ntoggle\ntype X\nwait 2300\n{end}\nwait 200\nkill"));
+        folder.copies()
+    };
+    // Side by side, because each waits for the copy to be written.
+    std::thread::scope(|scope| {
+        scope.spawn(|| assert_eq!(after("wait 1"), 1));
+        for end in ["answer discard\nclose", "undo\nwait 2300", "save", "answer discard\nquit"] {
+            scope.spawn(move || assert_eq!(after(end), 0, "{end}"));
+        }
+    });
+}
+
+#[test]
+fn a_recovered_edit_of_a_changed_file_is_a_conflict() {
+    let folder = Folder::new(&[("a.md", "old")]).remembering();
+    folder.run("open a.md\ntoggle\ntype X\nwait 2500\nkill");
+    std::fs::write(folder.path("a.md"), "new").unwrap();
+    let s = folder.peek();
+    assert_eq!((s["text"].as_str(), s["notice"].as_str()), (Some("Xold"), Some("a.md changed on disk. Your edits are kept.")));
+    folder.run("answer cancel\nsave\nkill");
+    assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "new");
+    std::fs::remove_file(folder.path("a.md")).unwrap();
+    let s = folder.drive("wait 100");
+    assert_eq!((s["text"].as_str(), &s["tabs"][0]["deleted"]), (Some("Xold"), &true.into()));
+}
+
+#[test]
+fn the_next_launch_looks_like_the_last() {
+    let page = long("b");
+    let target = page.find("b paragraph 150").unwrap();
+    let folder = Folder::new(&[("a.md", "a"), ("b.md", &page), ("gone.md", "g"), ("docs/c.md", "c")]).remembering();
+    folder.drive(&format!("folder .\nexpand docs\nopen a.md\ntoggle\nopen gone.md\nopen b.md\nscroll-to {target}\nzoom in\nresize 900 700\nopen docs/c.md\nactivate b.md"));
+    std::fs::remove_file(folder.path("gone.md")).unwrap();
+    let s = folder.drive("wait 50");
+    assert_eq!(names(&s), ["a.md", "b.md", "c.md"]);
+    assert!(s["active"].as_str().unwrap().ends_with("/b.md"));
+    assert_eq!((s["anchor"].as_u64().unwrap() as usize, s["zoom"].as_f64(), &s["tabs"][0]["raw"]), (target, Some(1.1), &true.into()));
+    assert_eq!(tree(&s), ["vdocs", "  c.md", "a.md", "b.md"]);
+    assert_eq!(s["window_size"], serde_json::json!([900.0, 700.0]));
+}
+
+#[test]
+fn a_first_launch_offers_to_open_a_folder() {
+    let folder = Folder::new(&[("a.md", "a")]).remembering();
+    assert_eq!(folder.drive("wait 50")["offers_folder"], true);
+    assert_eq!(folder.drive("folder .")["offers_folder"], false);
+    // The folder is gone the next time.
+    std::fs::write(folder.own("support/session.json"), r#"{"windows": [{"folder": "/nonexistent/x"}]}"#).unwrap();
+    assert_eq!(folder.drive("wait 50")["offers_folder"], true);
 }

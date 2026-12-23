@@ -19,6 +19,8 @@ pub fn install(mtm: MainThreadMarker) {
             item(mtm, "Quit Mdview", sel!(terminate:), "q", COMMAND),
         ]),
         ("File", vec![
+            item(mtm, "Open\u{2026}", sel!(openFolder:), "o", COMMAND),
+            separator(mtm),
             item(mtm, "Save", sel!(saveTab:), "s", COMMAND),
             separator(mtm),
             item(mtm, "Close Tab", sel!(closeTab:), "w", COMMAND),

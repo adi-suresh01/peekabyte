@@ -136,6 +136,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "redo" => window.with_editor(|e| {
             let () = unsafe { msg_send![e, redo: None::<&AnyObject>] };
         }),
+        "kill" => {
+            let _ = std::process::Command::new("kill").args(["-9", &std::process::id().to_string()]).status();
+        }
         "sidebar" => window.toggle_sidebar(),
         "click" => window.sidebar().click_path(&place(arg), true),
         "double-click" => window.sidebar().click_path(&place(arg), false),

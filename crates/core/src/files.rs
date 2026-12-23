@@ -21,7 +21,7 @@ pub enum Eol {
 }
 
 /// Tells whether a file still has the content it had before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     pub len: u64,
     /// FNV-1a, which stays the same between builds of the app.
@@ -29,7 +29,7 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
-    fn of(bytes: &[u8]) -> Self {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut stamp = Self::EMPTY;
         stamp.add(bytes);
         stamp
@@ -154,6 +154,20 @@ fn write_draft(draft: &Path, parts: &[&str], like: Option<&Path>) -> io::Result<
         file.set_modified(SystemTime::now())?;
     }
     file.sync_all()
+}
+
+/// Writes a file of the app itself, which only the user may read. Leaves either
+/// the old content or the new, never half.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent() {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let draft = path.with_extension("draft");
+    let mut file = File::options().write(true).create(true).truncate(true).mode(0o600).open(&draft)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&draft, path)
 }
 
 /// Copies permissions, access rules and extended attributes such as Finder tags.
@@ -326,5 +340,17 @@ mod tests {
         assert_eq!(disk_change(true, A, Some(B)), DiskChange::Conflict);
         assert_eq!(disk_change(true, A, None), DiskChange::Deleted);
         assert_eq!(disk_change(false, A, None), DiskChange::Deleted);
+    }
+
+    #[test]
+    fn private_files_are_replaced_whole() {
+        let dir = Dir::new();
+        let f = dir.0.join("deep/state.json");
+        write_private(&f, b"one").unwrap();
+        write_private(&f, b"two").unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"two");
+        assert_eq!(f.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(f.parent().unwrap().metadata().unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::read_dir(f.parent().unwrap()).unwrap().count(), 1);
     }
 }

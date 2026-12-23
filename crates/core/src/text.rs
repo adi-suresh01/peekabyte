@@ -83,6 +83,16 @@ impl TextBuffer {
         Self { text, undo: VecDeque::new(), redo: Vec::new(), size: 0, version: 0, saved: 0, last_version: 0, is_broken: false }
     }
 
+    /// Text with edits from an earlier run of the app, which no undo can take back.
+    pub fn unsaved(text: String) -> Self {
+        Self { saved: u64::MAX, ..Self::new(text) }
+    }
+
+    /// Changes with every edit.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -380,5 +390,16 @@ mod tests {
         assert_eq!(indent_unit("a:\n  b:\n    c\n"), "  ");
         assert_eq!(indent_unit("a\n    b\n        c"), "    ");
         assert_eq!(indent_unit("a\n b\n"), "    ");
+    }
+
+    #[test]
+    fn recovered_text_is_unsaved() {
+        let mut b = TextBuffer::unsaved("a".into());
+        assert!(b.is_dirty());
+        b.replace(1, 0, "b");
+        b.undo();
+        assert!(b.is_dirty());
+        b.mark_saved();
+        assert!(!b.is_dirty());
     }
 }

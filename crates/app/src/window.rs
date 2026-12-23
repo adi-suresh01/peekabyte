@@ -1,7 +1,7 @@
 //! One window: sidebar on the left, content on the right.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -11,14 +11,17 @@ use mdview_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
 use mdview_core::highlight::lang_for_path;
 use mdview_core::kind::{FileKind, Target, classify, resolve_link};
 use mdview_core::markdown;
+use mdview_core::recovery::Recovered;
+use mdview_core::session::{TabState, WindowState};
 use mdview_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
 use mdview_core::text::TextBuffer;
 use mdview_core::theme::DARK_MODERN;
+use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, Message};
+use objc2::{MainThreadMarker, MainThreadOnly, Message, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSColorSpace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
      NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
@@ -37,6 +40,7 @@ use crate::memory::release_soon;
 use crate::render::{DETAILS_LINK, RenderOptions, color, render};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
+use crate::support::{self, session_changed};
 use crate::toast::Toast;
 use crate::watch::{Watcher, real_path};
 
@@ -62,13 +66,19 @@ pub struct Window {
     /// Sections opened in the shown tab, by source offset.
     open_details: RefCell<HashSet<usize>>,
     zoom: Cell<f64>,
+    /// Offers to open a folder while there is nothing to show.
+    welcome: RefCell<Option<Retained<NSButton>>>,
+    /// Files with a copy of their unsaved edits on disk, and the version of the
+    /// text in it.
+    kept: RefCell<HashMap<PathBuf, u64>>,
+    is_keeping: Cell<bool>,
     #[cfg(feature = "drive")]
     opened_outside: RefCell<Vec<String>>,
     open_time: Cell<Duration>,
 }
 
 impl Window {
-    pub fn new(mtm: MainThreadMarker) -> Rc<Self> {
+    pub fn new(mtm: MainThreadMarker, zoom: f64) -> Rc<Self> {
         let frame = rect(1200.0, 800.0);
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -86,6 +96,8 @@ impl Window {
         // Rust owns the window, so closing it must not release it a second time.
         unsafe { ns.setReleasedWhenClosed(false) };
         ns.setTitle(&NSString::from_str("Mdview"));
+        // The app brings its windows back itself.
+        ns.setRestorable(false);
         // Left alone, macOS may draw with 16 bits per color channel, which
         // doubles the memory of everything on screen and gains nothing here.
         ns.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
@@ -137,7 +149,10 @@ impl Window {
             tabs: RefCell::default(),
             shown: Cell::default(),
             open_details: RefCell::default(),
-            zoom: Cell::new(1.0),
+            zoom: Cell::new(zoom),
+            welcome: RefCell::default(),
+            kept: RefCell::default(),
+            is_keeping: Cell::default(),
             #[cfg(feature = "drive")]
             opened_outside: RefCell::default(),
             open_time: Cell::default(),
@@ -160,10 +175,14 @@ impl Window {
                 SidebarEvent::Moved { from, to } => {
                     window.tabs.borrow_mut().moved(&from, &to);
                     window.refresh();
+                    window.keep_soon();
                 }
                 SidebarEvent::Trashed(path) => window.close_inside(&path),
                 SidebarEvent::Failed(reason) => window.notify(&reason, None),
-                SidebarEvent::Listed => window.update_watcher(),
+                SidebarEvent::Listed => {
+                    window.update_watcher();
+                    session_changed();
+                }
             }
         });
         let weak = Rc::downgrade(&window);
@@ -181,6 +200,170 @@ impl Window {
         window
     }
 
+    /// What is open, for the next launch.
+    pub fn snapshot(&self) -> WindowState {
+        self.remember_place();
+        let tabs = self.tabs.borrow();
+        let active = tabs.active().map(|t| t.id);
+        let frame = self.ns.frame();
+        let mut expanded: Vec<_> = self.sidebar.listed().into_iter().filter(|p| Some(p) != self.sidebar.folder().as_ref()).collect();
+        // Outer folders first, so that inner ones can be found.
+        expanded.sort();
+        WindowState {
+            folder: self.sidebar.folder(),
+            tabs: tabs
+                .iter()
+                .map(|t| TabState { path: t.path.clone(), temporary: t.temporary, raw: t.mode == Mode::Raw, anchor: t.anchor })
+                .collect(),
+            active: tabs.iter().position(|t| Some(t.id) == active).unwrap_or(0),
+            frame: [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
+            sidebar_width: self.sidebar.view().frame().size.width,
+            sidebar_visible: !self.sidebar.view().isHidden(),
+            expanded,
+        }
+    }
+
+    /// Opens what was open before, and unsaved edits that were left behind.
+    /// Only the tab on screen is read.
+    pub fn restore(&self, state: &WindowState, copies: Vec<Recovered>) {
+        let [x, y, width, height] = state.frame;
+        if width >= 200.0 && height >= 200.0 {
+            let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+            // The screen it was on may be gone.
+            self.ns.setFrame_display(self.ns.constrainFrameRect_toScreen(frame, self.ns.screen().as_deref()), false);
+            if state.sidebar_width > 0.0 {
+                self.split.setPosition_ofDividerAtIndex(state.sidebar_width, 0);
+            }
+            if !state.sidebar_visible {
+                self.toggle_sidebar();
+            }
+        }
+        if let Some(folder) = state.folder.as_ref().filter(|f| f.is_dir()) {
+            self.set_folder(folder);
+            for path in &state.expanded {
+                self.sidebar.show_path(path, true);
+            }
+        }
+        let mut changed = None;
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let mut active = tabs.active().map(|t| t.id);
+            for (i, tab) in state.tabs.iter().enumerate().filter(|(_, t)| t.path.is_file() || copies.iter().any(|c| c.path == t.path)) {
+                let id = tabs.open(&tab.path, tab.temporary);
+                let new = tabs.get_mut(id).expect("just opened");
+                new.mode = if tab.raw { Mode::Raw } else { Mode::Rendered };
+                new.anchor = tab.anchor;
+                if i == state.active || active.is_none() {
+                    active = Some(id);
+                }
+            }
+            for copy in copies {
+                let is_new = tabs.iter().all(|t| t.path != copy.path);
+                let id = tabs.open(&copy.path, false);
+                let tab = tabs.get_mut(id).expect("just opened");
+                if is_new {
+                    tab.mode = Mode::Raw;
+                }
+                let now = files::stamp(&copy.path).ok();
+                tab.deleted = now.is_none();
+                if now.is_some_and(|now| now != copy.base) {
+                    changed = Some(file_name(&copy.path));
+                }
+                let buffer = TextBuffer::unsaved(copy.text);
+                self.kept.borrow_mut().insert(copy.path, buffer.version());
+                let eol = if copy.crlf { Eol::CrLf } else { Eol::Lf };
+                tab.file = Some(OpenFile { buffer, eol, bom: copy.bom, stamp: copy.base });
+                active = active.or(Some(id));
+            }
+            if let Some(id) = active {
+                tabs.activate(id);
+            }
+        }
+        self.refresh();
+        if let Some(name) = changed {
+            self.notify(&format!("{name} changed on disk. Your edits are kept."), None);
+        }
+    }
+
+    /// Copies unsaved edits to the app's folder within two seconds, also while
+    /// typing goes on.
+    fn keep_soon(&self) {
+        if self.is_keeping.replace(true) {
+            return;
+        }
+        let window = MainThreadBound::new(self.this.clone(), self.ns.mtm());
+        let soon = DispatchTime::try_from(Duration::from_secs(2)).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(soon, move || {
+            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+            if let Some(window) = window.get(mtm).upgrade() {
+                window.is_keeping.set(false);
+                window.keep_edits();
+            }
+        });
+    }
+
+    fn keep_edits(&self) {
+        for tab in self.tabs.borrow().iter().filter(|t| t.is_dirty()) {
+            let Some(file) = &tab.file else { continue };
+            let version = file.buffer.version();
+            if self.kept.borrow_mut().insert(tab.path.clone(), version) != Some(version) {
+                support::keep(Recovered {
+                    path: tab.path.clone(),
+                    base: file.stamp,
+                    crlf: file.eol == Eol::CrLf,
+                    bom: file.bom,
+                    text: file.buffer.text().to_owned(),
+                });
+            }
+        }
+        self.forget_old_copies();
+    }
+
+    /// Removes copies of edits that were saved or given up.
+    fn forget_old_copies(&self) {
+        let tabs = self.tabs.borrow();
+        self.kept.borrow_mut().retain(|path, _| {
+            let is_needed = tabs.iter().any(|t| t.path == *path && t.is_dirty());
+            if !is_needed {
+                support::forget(path.clone());
+            }
+            is_needed
+        });
+    }
+
+    /// Removes all copies, once the user has said what to do with every edit.
+    pub fn forget_copies(&self) {
+        self.kept.borrow_mut().drain().for_each(|(path, _)| support::forget(path));
+    }
+
+    /// Offers to open a folder when there is nothing else to show.
+    fn update_welcome(&self) {
+        let is_empty = self.sidebar.folder().is_none() && self.tabs.borrow().active().is_none();
+        let mut welcome = self.welcome.borrow_mut();
+        if !is_empty {
+            if let Some(button) = welcome.take() {
+                button.removeFromSuperview();
+            }
+        } else if welcome.is_none()
+            && let Some(content) = unsafe { self.md.view().superview() }
+        {
+            // Without a target, the action goes to the app delegate.
+            let title = NSString::from_str("Open Folder");
+            let button = unsafe { NSButton::buttonWithTitle_target_action(&title, None, Some(sel!(openFolder:)), self.ns.mtm()) };
+            button.sizeToFit();
+            let (area, size) = (content.bounds().size, button.frame().size);
+            button.setFrameOrigin(NSPoint::new((area.width - size.width) / 2.0, (area.height - size.height) / 2.0));
+            button.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewMinXMargin
+                    | NSAutoresizingMaskOptions::ViewMaxXMargin
+                    | NSAutoresizingMaskOptions::ViewMinYMargin
+                    | NSAutoresizingMaskOptions::ViewMaxYMargin,
+            );
+            content.addSubview(&button);
+            *welcome = Some(button);
+        }
+    }
+
     /// Shows a folder in the sidebar.
     pub fn set_folder(&self, path: &Path) {
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
@@ -191,6 +374,8 @@ impl Window {
         self.update_watcher();
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         self.ns.setTitle(&NSString::from_str(&name));
+        self.update_welcome();
+        session_changed();
     }
 
     pub fn toggle_sidebar(&self) {
@@ -366,6 +551,7 @@ impl Window {
         }
         drop(tabs);
         self.update_labels();
+        self.forget_old_copies();
         if let Err(error) = saved {
             self.notify(&format!("Couldn't save {name}: {error}"), None);
             return false;
@@ -417,6 +603,7 @@ impl Window {
         if is_new {
             self.update_labels();
         }
+        self.keep_soon();
     }
 
     /// Byte offset in the source of what is at the top of the content.
@@ -461,6 +648,9 @@ impl Window {
         }
         self.update_labels();
         self.update_watcher();
+        self.update_welcome();
+        self.forget_old_copies();
+        session_changed();
     }
 
     /// Tells the watcher what is on show.
@@ -819,6 +1009,8 @@ impl Window {
             "chosen": self.sidebar.chosen(),
             "sidebar_width": if self.sidebar.view().isHidden() { 0.0 } else { self.sidebar.view().frame().size.width },
             "notice": self.toast.message(),
+            "offers_folder": self.welcome.borrow().is_some(),
+            "window_size": self.ns.contentView().map(|v| [v.frame().size.width, v.frame().size.height]),
             "opened_outside": *self.opened_outside.borrow(),
             "image_edges": self.md.image_edges(),
             "image_zoom": image.as_ref().map(|view| view.zoom()),
