@@ -1,0 +1,93 @@
+//! Test driver: runs commands from the file named by `MDVIEW_DRIVE`, one per
+//! line, on the main thread. Only built with the `drive` feature.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use objc2::{DefinedClass, MainThreadOnly, sel};
+use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSView};
+use objc2_foundation::{NSDictionary, NSTimer};
+
+use crate::AppDelegate;
+
+pub struct Driver {
+    commands: VecDeque<String>,
+    resume_at: Option<Instant>,
+    pause_until: Option<PathBuf>,
+}
+
+pub fn start(app: &AppDelegate) {
+    let Some(script) = std::env::var_os("MDVIEW_DRIVE") else { return };
+    let script = std::fs::read_to_string(&script).expect("MDVIEW_DRIVE names a readable file");
+    let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None });
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            0.01,
+            app,
+            sel!(driveTick:),
+            None,
+            true,
+        );
+    }
+}
+
+/// Runs at most one command, so the app draws between commands.
+pub fn tick(app: &AppDelegate, timer: &NSTimer) {
+    let line = {
+        let mut slot = app.ivars().driver.borrow_mut();
+        let Some(driver) = slot.as_mut() else { return };
+        if driver.resume_at.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        if driver.pause_until.as_ref().is_some_and(|p| !p.exists()) {
+            return;
+        }
+        driver.resume_at = None;
+        driver.pause_until = None;
+        match driver.commands.pop_front() {
+            Some(line) => line,
+            None => return timer.invalidate(),
+        }
+    };
+    let (command, arg) = line.split_once(' ').unwrap_or((&line, ""));
+    run(app, command, arg);
+}
+
+fn run(app: &AppDelegate, command: &str, arg: &str) {
+    let window = app.front().expect("a window is open");
+    let set = |f: &dyn Fn(&mut Driver)| f(app.ivars().driver.borrow_mut().as_mut().expect("driver is running"));
+    match command {
+        "open" => {
+            window.open(Path::new(arg));
+            let state = app.ivars();
+            state.first_shown.get_or_init(|| state.started.get().expect("set at launch").elapsed());
+        }
+        "wait" => {
+            let ms = arg.parse().expect("wait takes milliseconds");
+            set(&|d| d.resume_at = Some(Instant::now() + Duration::from_millis(ms)));
+        }
+        "pause" => set(&|d| d.pause_until = Some(PathBuf::from(arg))),
+        "shot" => shot(&window.frame_view().expect("window has a frame"), Path::new(arg)),
+        "state" => {
+            let mut state = window.state();
+            state["launch_ms"] = app.ivars().first_shown.get().map(|t| t.as_millis() as u64).into();
+            // Written under another name first, so a waiting script never reads half a file.
+            let partial = format!("{arg}.partial");
+            std::fs::write(&partial, state.to_string()).expect("state path is writable");
+            std::fs::rename(&partial, arg).expect("state path is writable");
+        }
+        "quit" => NSApplication::sharedApplication(app.mtm()).terminate(None),
+        other => panic!("unknown driver command: {other}"),
+    }
+}
+
+/// The window draws itself, so no screen recording permission is needed.
+fn shot(view: &NSView, path: &Path) {
+    let bounds = view.bounds();
+    let rep = view.bitmapImageRepForCachingDisplayInRect(bounds).expect("view has a size");
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
+    std::fs::write(path, png.expect("bitmap encodes as PNG").to_vec()).expect("shot path is writable");
+}

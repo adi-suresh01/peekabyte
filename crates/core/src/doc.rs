@@ -41,6 +41,8 @@ pub enum Align {
 pub struct ListItem {
     /// `Some` for task list items, holding whether the box is ticked.
     pub task: Option<bool>,
+    /// Blank lines in the source space this item's paragraphs apart.
+    pub loose: bool,
     pub blocks: Vec<Block>,
 }
 

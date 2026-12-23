@@ -26,7 +26,7 @@ struct Open {
 enum OpenKind {
     Quote,
     List { start: Option<u64>, items: Vec<ListItem> },
-    Item { task: Option<bool> },
+    Item { task: Option<bool>, loose: bool },
 }
 
 #[derive(Default)]
@@ -106,7 +106,7 @@ impl Builder {
                     }
                     Tag::BlockQuote(_) => self.push_open(OpenKind::Quote, range),
                     Tag::List(start) => self.push_open(OpenKind::List { start, items: Vec::new() }, range),
-                    Tag::Item => self.push_open(OpenKind::Item { task: None }, range),
+                    Tag::Item => self.push_open(OpenKind::Item { task: None, loose: false }, range),
                     _ => {}
                 }
             }
@@ -134,6 +134,10 @@ impl Builder {
                 self.push_block(BlockKind::Heading { level: level as u8, text, slug }, range);
             }
             TagEnd::Paragraph => {
+                // Items of a tight list hold bare text, with no paragraph around it.
+                if let Some(Open { kind: OpenKind::Item { loose, .. }, .. }) = self.open.last_mut() {
+                    *loose = true;
+                }
                 self.spans_src = Some(range);
                 self.flush();
             }
@@ -186,9 +190,9 @@ impl Builder {
             OpenKind::List { start: number, items } => {
                 self.push_block(BlockKind::List { start: number, items }, start..end);
             }
-            OpenKind::Item { task } => {
+            OpenKind::Item { task, loose } => {
                 if let Some(Open { kind: OpenKind::List { items, .. }, .. }) = self.open.last_mut() {
-                    items.push(ListItem { task, blocks });
+                    items.push(ListItem { task, loose, blocks });
                 }
             }
         }
@@ -353,6 +357,16 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0].blocks[0].kind, BlockKind::Paragraph { text, .. } if text[0].text == "one"));
         assert!(matches!(&items[0].blocks[1].kind, BlockKind::List { start: None, .. }));
+    }
+
+    #[test]
+    fn items_know_whether_their_list_is_spaced_out() {
+        let loose = |src: &str| {
+            let BlockKind::List { items, .. } = &parse(src).blocks[0].kind else { panic!("not a list") };
+            items.iter().map(|i| i.loose).collect::<Vec<_>>()
+        };
+        assert_eq!(loose("- a\n  - b\n- c"), [false, false]);
+        assert_eq!(loose("- a\n\n- c"), [true, true]);
     }
 
     #[test]
