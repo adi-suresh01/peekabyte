@@ -2,6 +2,7 @@
 
 pub mod doc;
 mod frontmatter;
+pub mod highlight;
 mod html;
 pub mod markdown;
 pub mod tabs;

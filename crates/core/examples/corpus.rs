@@ -1,4 +1,4 @@
-//! Parses every markdown file under a folder and reports crashes and slow files.
+//! Parses and colors every markdown file under a folder, and reports crashes and slow files.
 //! Only reads.
 //!
 //! `cargo run --profile corpus -p mdview-core --example corpus -- ~/Desktop`
@@ -7,6 +7,8 @@ use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use mdview_core::doc::{Block, BlockKind};
+use mdview_core::highlight::highlight;
 use mdview_core::markdown::parse;
 
 const SKIP: [&str; 4] = [".git", "node_modules", "target", ".venv"];
@@ -24,7 +26,11 @@ fn main() {
         };
         let text = String::from_utf8_lossy(&bytes);
         let started = Instant::now();
-        if catch_unwind(|| parse(&text).plain_text().len()).is_err() {
+        let work = || {
+            let doc = parse(&text);
+            color(&doc.blocks) + highlight("markdown", &text).len() + doc.plain_text().len()
+        };
+        if catch_unwind(work).is_err() {
             println!("PANIC {}", file.display());
             panics += 1;
         }
@@ -35,6 +41,16 @@ fn main() {
     for (time, size, file) in times.iter().take(5) {
         println!("{:>6.1} ms  {:>5} KB  {}", time.as_secs_f64() * 1000.0, size / 1024, file.display());
     }
+}
+
+fn color(blocks: &[Block]) -> usize {
+    let one = |b: &Block| match &b.kind {
+        BlockKind::Code { lang: Some(lang), text } => highlight(lang, text).len(),
+        BlockKind::Quote(inner) | BlockKind::Details { body: inner, .. } => color(inner),
+        BlockKind::List { items, .. } => items.iter().map(|i| color(&i.blocks)).sum(),
+        _ => 0,
+    };
+    blocks.iter().map(one).sum()
 }
 
 fn collect(folder: &Path, files: &mut Vec<PathBuf>) {
