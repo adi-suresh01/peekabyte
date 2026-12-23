@@ -750,3 +750,16 @@ fn a_first_launch_offers_to_open_a_folder() {
     std::fs::write(folder.own("support/session.json"), r#"{"windows": [{"folder": "/nonexistent/x"}]}"#).unwrap();
     assert_eq!(folder.drive("wait 50")["offers_folder"], true);
 }
+
+#[test]
+fn quick_open_finds_a_file_by_its_name() {
+    let folder = Folder::new(&[("docs/plan.md", "the plan"), ("plan/other.md", "x"), ("node_modules/plan.md", "x")]);
+    let s = folder.drive("folder .\nquick-open\nwait-files\nquick-type plan");
+    assert_eq!((names(&s), &s["tabs"][0]["temporary"], &s["quick_open"]), (vec!["plan.md"], &false.into(), &false.into()));
+    assert!(s["active"].as_str().unwrap().ends_with("/docs/plan.md"));
+    let s = folder.drive("folder .\nquick-open\nwait-files\nquick-type zzz");
+    assert_eq!((names(&s).len(), &s["quick_open"]), (0, &true.into()));
+    // Closing it before the files are listed is fine too.
+    let s = folder.drive("folder .\nquick-open\nquick-escape\nwait 100");
+    assert_eq!(s["quick_open"], false);
+}

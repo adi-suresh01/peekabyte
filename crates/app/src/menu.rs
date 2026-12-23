@@ -20,6 +20,7 @@ pub fn install(mtm: MainThreadMarker) {
         ]),
         ("File", vec![
             item(mtm, "Open\u{2026}", sel!(openFolder:), "o", COMMAND),
+            item(mtm, "Go to File\u{2026}", sel!(quickOpen:), "p", COMMAND),
             separator(mtm),
             item(mtm, "Save", sel!(saveTab:), "s", COMMAND),
             separator(mtm),

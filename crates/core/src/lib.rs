@@ -7,6 +7,7 @@ pub mod highlight;
 pub mod kind;
 mod html;
 pub mod markdown;
+pub mod quickopen;
 pub mod recovery;
 pub mod session;
 pub mod svg;

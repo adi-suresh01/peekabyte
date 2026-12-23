@@ -139,6 +139,14 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "kill" => {
             let _ = std::process::Command::new("kill").args(["-9", &std::process::id().to_string()]).status();
         }
+        "quick-open" => window.quick_open(),
+        "quick-type" => window.quick_panel().expect("the box is open").answer(Some(arg)),
+        "quick-escape" => window.quick_panel().expect("the box is open").answer(None),
+        "wait-files" => {
+            if !window.quick_panel().expect("the box is open").is_ready() {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            }
+        }
         "sidebar" => window.toggle_sidebar(),
         "click" => window.sidebar().click_path(&place(arg), true),
         "double-click" => window.sidebar().click_path(&place(arg), false),

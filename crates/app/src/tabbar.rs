@@ -212,12 +212,12 @@ impl TabBar {
             line(x + width - 1.0, 0.0, 1.0, HEIGHT, DARK_MODERN.border);
 
             let text = if label.active { DARK_MODERN.tab_active_text } else { DARK_MODERN.tab_inactive_text };
-            let end = draw_text(&label.name, x + LEFT, FONT_SIZE, label.temporary, text);
+            let end = draw_text(&label.name, x + LEFT, HEIGHT / 2.0, FONT_SIZE, label.temporary, text);
             if label.deleted {
                 line(x + LEFT, (HEIGHT / 2.0).round(), end - x - LEFT, 1.0, text);
             }
             if let Some(hint) = &label.hint {
-                draw_text(hint, end + HINT_GAP, HINT_SIZE, false, DARK_MODERN.tab_inactive_text);
+                draw_text(hint, end + HINT_GAP, HEIGHT / 2.0, HINT_SIZE, false, DARK_MODERN.tab_inactive_text);
             }
             let button = close_rect(rect);
             if label.dirty && !mouse.is_some_and(|m| contains(button, m)) {
@@ -264,11 +264,12 @@ fn draw_cross(button: NSRect, c: Rgba) {
 }
 
 /// Draws one line, centered in the strip, and returns where it ends.
-fn draw_text(text: &str, x: f64, size: f64, italic: bool, c: Rgba) -> f64 {
+/// Draws one line of text around the height `middle`, and returns where it ends.
+pub fn draw_text(text: &str, x: f64, middle: f64, size: f64, italic: bool, c: Rgba) -> f64 {
     let attributes = text_attributes(size, italic, c);
     let text = NSString::from_str(text);
     let measured = unsafe { text.sizeWithAttributes(Some(&attributes)) };
-    let y = ((HEIGHT - measured.height) / 2.0).round();
+    let y = (middle - measured.height / 2.0).round();
     unsafe { text.drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&attributes)) };
     x + measured.width
 }

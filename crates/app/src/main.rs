@@ -13,6 +13,7 @@ mod md_view;
 mod memory;
 mod menu;
 mod page;
+mod quickopen_panel;
 mod render;
 mod sidebar;
 mod support;
@@ -139,6 +140,11 @@ define_class!(
         #[unsafe(method(saveTab:))]
         fn save_tab(&self, _: Option<&AnyObject>) {
             self.with_front(Window::save_active);
+        }
+
+        #[unsafe(method(quickOpen:))]
+        fn quick_open(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::quick_open);
         }
 
         #[unsafe(method(toggleRaw:))]

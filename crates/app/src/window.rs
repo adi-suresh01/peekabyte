@@ -37,6 +37,7 @@ use crate::image_view::ImageView;
 use crate::images::Images;
 use crate::md_view::MdView;
 use crate::memory::release_soon;
+use crate::quickopen_panel::{PanelEvent, QuickOpen};
 use crate::render::{DETAILS_LINK, RenderOptions, color, render};
 use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
@@ -57,6 +58,7 @@ pub struct Window {
     /// Exists only while raw text is shown.
     editor: RefCell<Option<Editor>>,
     toast: Toast,
+    quick: RefCell<Option<Retained<QuickOpen>>>,
     watcher: RefCell<Watcher>,
     tabs: RefCell<Tabs>,
     /// The tab whose content is in the view.
@@ -123,7 +125,11 @@ impl Window {
         content.addSubview(&bar);
         split.addSubview(sidebar.view());
         split.addSubview(&content);
-        ns.setContentView(Some(&split));
+        // The split view would treat anything added to it as another pane.
+        let all = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        split.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        all.addSubview(&split);
+        ns.setContentView(Some(&all));
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
         split.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
 
@@ -136,6 +142,7 @@ impl Window {
             image: RefCell::default(),
             editor: RefCell::default(),
             toast: Toast::default(),
+            quick: RefCell::default(),
             watcher: RefCell::new(Watcher::new(mtm, {
                 let this = this.clone();
                 move |changed| {
@@ -867,6 +874,35 @@ impl Window {
         }
     }
 
+    /// Shows the box for finding a file by its name, or closes it.
+    pub fn quick_open(&self) {
+        let open = self.quick.borrow_mut().take();
+        if let Some(panel) = open {
+            return panel.close();
+        }
+        let (Some(folder), Some(content)) = (self.sidebar.folder(), self.ns.contentView()) else { return };
+        let window = self.this.clone();
+        let panel = QuickOpen::show(self.ns.mtm(), &content, &folder, move |event| {
+            let Some(window) = window.upgrade() else { return };
+            match event {
+                PanelEvent::Open(path) => window.open(&path, false),
+                PanelEvent::Closed => {
+                    // Frees the list of files.
+                    let panel = window.quick.borrow_mut().take();
+                    drop(panel);
+                    window.focus_content();
+                    release_soon();
+                }
+            }
+        });
+        *self.quick.borrow_mut() = Some(panel);
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn quick_panel(&self) -> Option<Retained<QuickOpen>> {
+        self.quick.borrow().clone()
+    }
+
     fn notify(&self, message: &str, file: Option<&Path>) {
         if let Some(content) = unsafe { self.md.view().superview() } {
             self.toast.show(self.ns.mtm(), &content, message, file);
@@ -1009,6 +1045,7 @@ impl Window {
             "chosen": self.sidebar.chosen(),
             "sidebar_width": if self.sidebar.view().isHidden() { 0.0 } else { self.sidebar.view().frame().size.width },
             "notice": self.toast.message(),
+            "quick_open": self.quick.borrow().is_some(),
             "offers_folder": self.welcome.borrow().is_some(),
             "window_size": self.ns.contentView().map(|v| [v.frame().size.width, v.frame().size.height]),
             "opened_outside": *self.opened_outside.borrow(),
