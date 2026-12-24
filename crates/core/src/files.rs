@@ -98,6 +98,13 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
 
 pub fn stamp(path: &Path) -> io::Result<FileStamp> {
     let mut file = File::open(path)?;
+    let info = file.metadata()?;
+    if info.len() > MAX_EDIT {
+        // Reading gigabytes takes seconds. The date is enough for a file that
+        // can't be edited anyway.
+        let date = info.modified()?.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        return Ok(FileStamp { len: info.len(), hash: date });
+    }
     let mut stamp = FileStamp::EMPTY;
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -329,6 +336,23 @@ mod tests {
         let f = dir.0.join("gone/a.txt");
         save(&f, "text", false).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "text");
+    }
+
+    #[test]
+    fn a_change_to_a_huge_file_is_noticed_at_once() {
+        let dir = Dir::new();
+        let f = dir.0.join("huge.log");
+        File::create(&f).unwrap().set_len(1 << 30).unwrap();
+        let started = std::time::Instant::now();
+        let before = stamp(&f).unwrap();
+        assert_eq!(stamp(&f).unwrap(), before);
+        // Longer, and then only newer.
+        File::options().write(true).open(&f).unwrap().set_len((1 << 30) + 9).unwrap();
+        let longer = stamp(&f).unwrap();
+        File::options().write(true).open(&f).unwrap().set_modified(SystemTime::now() + Duration::from_secs(9)).unwrap();
+        let newer = stamp(&f).unwrap();
+        assert!(before != longer && longer != newer);
+        assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use objc2::rc::Weak;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
@@ -14,19 +15,21 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
 
 use crate::AppDelegate;
+use crate::image_view::ImageView;
 
 pub struct Driver {
     commands: VecDeque<String>,
     resume_at: Option<Instant>,
     pause_until: Option<PathBuf>,
     clipboard: Option<String>,
+    image: Option<Weak<ImageView>>,
 }
 
 pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("MDVIEW_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("MDVIEW_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -98,6 +101,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "close" => window.close_tab(),
         "reopen" => window.reopen_tab(),
         "scroll-to" => window.scroll_to(arg.parse().expect("scroll-to takes a source offset")),
+        "scroll-y" => window.md().set_scroll_y(arg.parse().expect("scroll-y takes points")),
         "click-link" => window.md().click_link(arg.parse().expect("click-link takes a number")),
         "copy-all" => {
             // A pasteboard of its own, so tests never touch the real clipboard.
@@ -162,7 +166,14 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             std::fs::write(format!("{arg}.done"), format!("{count} files, slowest {} ms {}", slowest.0, slowest.1)).expect("can be written");
         }
         "open-path" => app.open_path(Path::new(arg)),
+        "close-window" => window.close_window(),
+        // Tells later whether the image on show is still in memory.
+        "watch-image" => {
+            let image = window.shown_image().expect("an image is on show");
+            set(&|d| d.image = Some(Weak::from_retained(&image)));
+        }
         "sidebar" => window.toggle_sidebar(),
+        "focus-sidebar" => window.focus_sidebar(),
         "click" => window.sidebar().click_path(&place(arg), true),
         "double-click" => window.sidebar().click_path(&place(arg), false),
         "expand" => assert!(window.sidebar().show_path(&place(arg), true), "{arg} is in the folder"),
@@ -220,6 +231,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "state" => {
             let mut state = window.state();
             state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
+            state["image_alive"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.image.as_ref()).map(|i| i.load().is_some()).into();
             state["windows"] = app.ivars().windows.borrow().iter().map(|w| {
                 let w = w.state();
                 let tabs = w["tabs"].as_array().map_or(&[][..], Vec::as_slice);

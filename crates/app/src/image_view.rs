@@ -9,7 +9,7 @@ use std::rc::Rc;
 use block2::RcBlock;
 use mdview_core::kind::ImageSource;
 use mdview_core::theme::DARK_MODERN;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::Bool;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSRectFill, NSView};
@@ -213,6 +213,10 @@ impl ImageView {
     fn move_to(&self, center: NSPoint) {
         let Some((_, size)) = *self.ivars().source.borrow() else { return };
         let (view, zoom) = (self.bounds().size, self.zoom());
+        // A tiny window leaves no room, and nothing can be worked out from that.
+        if view.width <= 0.0 || view.height <= 0.0 {
+            return;
+        }
         let limit = |at: f64, image: f64, view: f64| {
             let half = view / zoom / 2.0;
             if half * 2.0 >= image { image / 2.0 } else { at.clamp(half, image - half) }
@@ -224,12 +228,13 @@ impl ImageView {
     fn animate(&self, path: &Path) {
         let stop = Rc::new(Cell::new(false));
         *self.ivars().stop.borrow_mut() = stop.clone();
-        let view = self.retain();
+        // Weak, so that the image also stops when its window is closed.
+        let view = Weak::from_retained(&self.retain());
         let on_frame = RcBlock::new(move |_: usize, pixels: NonNull<CGImage>, stop_now: NonNull<Bool>| {
-            if stop.get() {
+            let Some(view) = view.load().filter(|_| !stop.get()) else {
                 unsafe { stop_now.write(Bool::YES) };
                 return;
-            }
+            };
             *view.ivars().frame.borrow_mut() = Some(unsafe { CFRetained::retain(pixels) });
             view.setNeedsDisplay(true);
         });

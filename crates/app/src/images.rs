@@ -19,13 +19,14 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGContext, CGImage};
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSDictionary, NSIntersectsRect, NSPoint, NSRect, NSSize, NSString};
 
-use crate::decode::{Data, Info};
+use crate::decode::{Data, Info, MAX_SIDE};
 use crate::download::Downloads;
 use crate::render::color;
 
-/// Decoded images may take this much memory in total. The ones drawn last stay.
+/// Decoded images may take this much memory in total. The ones drawn last stay,
+/// and what is on screen always does.
 const MAX_BYTES: usize = 48 << 20;
 
 #[derive(Clone)]
@@ -43,6 +44,9 @@ struct Inner {
     downloads: RefCell<Option<Downloads>>,
     on_arrival: OnceCell<Box<dyn Fn()>>,
     arrival_waiting: Cell<bool>,
+    /// How many times pixels were asked for.
+    #[cfg(feature = "drive")]
+    loads: Cell<usize>,
 }
 
 #[derive(Default)]
@@ -50,9 +54,13 @@ struct Slot {
     data: Option<Data>,
     info: Option<Info>,
     pixels: Option<CFRetained<CGImage>>,
+    /// How many pixels wide it was asked to be.
+    asked: f64,
     loading: bool,
     failed: bool,
+    /// When it was drawn last, and where in the view.
     drawn: u64,
+    frame: NSRect,
 }
 
 impl Images {
@@ -66,6 +74,8 @@ impl Images {
             downloads: RefCell::default(),
             on_arrival: OnceCell::new(),
             arrival_waiting: Cell::default(),
+            #[cfg(feature = "drive")]
+            loads: Cell::default(),
         }))
     }
 
@@ -96,26 +106,34 @@ impl Images {
     /// Draws an image into a flipped view, loading its pixels if needed.
     /// Returns false if they can't be loaded.
     pub fn draw(&self, source: &ImageSource, frame: NSRect, view: &NSView) -> bool {
+        // A page also draws images next to the part that is needed.
+        if !is_needed(frame) {
+            return true;
+        }
         let mut slots = self.0.slots.borrow_mut();
         let Some(slot) = slots.get_mut(source) else { return true };
         self.0.clock.set(self.0.clock.get() + 1);
         slot.drawn = self.0.clock.get();
+        slot.frame = frame;
         if let Some(pixels) = &slot.pixels {
             draw_pixels(pixels, frame);
         }
         let (Some(info), Some(data)) = (slot.info, &slot.data) else { return !slot.failed };
         let scale = view.window().map_or(2.0, |w| w.backingScaleFactor());
-        let wanted = if info.is_drawing { frame.size.width * scale } else { (frame.size.width * scale).min(info.size.width) };
-        let have = slot.pixels.as_ref().map_or(0, |p| CGImage::width(Some(p))) as f64;
-        // One pixel of slack, because sizes are rounded when decoding.
-        if have + 1.0 < wanted.min(crate::decode::MAX_DRAWING_SIDE) && !slot.loading && !slot.failed {
+        let wanted = info.pixel_width(frame.size.width * scale);
+        // Compared with what was asked for, not with what came back, so that no
+        // image is ever loaded again for the same result.
+        if slot.asked < wanted.min(MAX_SIDE) && !slot.loading && !slot.failed {
             slot.loading = true;
+            slot.asked = wanted;
             self.load(source.clone(), data.clone(), info, wanted, view.retain());
         }
         !slot.failed
     }
 
     fn load(&self, source: ImageSource, data: Data, info: Info, width: f64, view: Retained<NSView>) {
+        #[cfg(feature = "drive")]
+        self.0.loads.set(self.0.loads.get() + 1);
         let visit = self.0.visit.get();
         let owner = MainThreadBound::new((Rc::downgrade(&self.0), source, view), self.0.mtm);
         self.0.queue.exec_async(move || {
@@ -124,7 +142,7 @@ impl Images {
                 let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
                 let (inner, source, view) = owner.into_inner(mtm);
                 if let Some(inner) = inner.upgrade().filter(|i| i.visit.get() == visit) {
-                    inner.loaded(&source, pixels);
+                    inner.loaded(&source, pixels, &view);
                     view.setNeedsDisplay(true);
                 }
             });
@@ -153,16 +171,16 @@ impl Images {
         !self.0.arrival_waiting.get() && self.0.slots.borrow().values().all(|s| !s.loading)
     }
 
-    /// How many images have pixels, and how many failed.
+    /// How many images have pixels, how many failed, and how often any was loaded.
     #[cfg(feature = "drive")]
-    pub fn counts(&self) -> (usize, usize) {
+    pub fn counts(&self) -> (usize, usize, usize) {
         let slots = self.0.slots.borrow();
-        (slots.values().filter(|s| s.pixels.is_some()).count(), slots.values().filter(|s| s.failed).count())
+        (slots.values().filter(|s| s.pixels.is_some()).count(), slots.values().filter(|s| s.failed).count(), self.0.loads.get())
     }
 }
 
 impl Inner {
-    fn loaded(&self, source: &ImageSource, pixels: Option<CFRetained<CGImage>>) {
+    fn loaded(&self, source: &ImageSource, pixels: Option<CFRetained<CGImage>>, view: &NSView) {
         let mut slots = self.slots.borrow_mut();
         let Some(slot) = slots.get_mut(source) else { return };
         slot.loading = false;
@@ -171,11 +189,16 @@ impl Inner {
 
         let size = |s: &Slot| s.pixels.as_ref().map_or(0, |p| CGImage::bytes_per_row(Some(p)) * CGImage::height(Some(p)));
         let mut total: usize = slots.values().map(size).sum();
+        // macOS may draw a little more than can be seen, to scroll smoothly.
+        let on_screen = [view.visibleRect(), view.preparedContentRect()];
+        let is_on_screen = |slot: &Slot| on_screen.iter().any(|r| NSIntersectsRect(*r, slot.frame));
         while total > MAX_BYTES {
-            let others = slots.iter_mut().filter(|(s, slot)| *s != source && slot.pixels.is_some());
+            // One on screen would be loaded again at once, and push out another.
+            let others = slots.iter_mut().filter(|(s, slot)| *s != source && slot.pixels.is_some() && !is_on_screen(slot));
             let Some((_, oldest)) = others.min_by_key(|(_, slot)| slot.drawn) else { break };
             total -= size(oldest);
             oldest.pixels = None;
+            oldest.asked = 0.0;
         }
     }
 
@@ -219,6 +242,12 @@ impl Inner {
             }
         });
     }
+}
+
+/// Whether any of a frame is in the area being drawn now.
+fn is_needed(frame: NSRect) -> bool {
+    let context = NSGraphicsContext::currentContext().map(|c| c.CGContext());
+    context.is_none_or(|c| NSIntersectsRect(CGContext::clip_bounding_box(Some(&c)), frame))
 }
 
 /// Draws into the current view, which has its origin at the top.

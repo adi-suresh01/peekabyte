@@ -35,6 +35,12 @@ impl Tab {
     pub fn is_dirty(&self) -> bool {
         self.file.as_ref().is_some_and(|f| f.buffer.is_dirty())
     }
+
+    /// Frees the text if the file on disk has the same and there is nothing to
+    /// undo. Text that is on screen to be edited has to stay.
+    pub fn free_text(&mut self) {
+        self.file.take_if(|f| !f.buffer.is_dirty() && !f.buffer.has_history());
+    }
 }
 
 /// A text file in memory, and how it is stored on disk.

@@ -27,8 +27,9 @@ use objc2_image_io::{
     kCGImageSourceShouldCacheImmediately, kCGImageSourceThumbnailMaxPixelSize,
 };
 
-/// Drawings have no pixels of their own, so this caps how many they get.
-pub const MAX_DRAWING_SIDE: f64 = 4096.0;
+/// The longest side of a drawing in pixels, since it has none of its own. Photos
+/// this wide are sharp enough, and are not loaded again when zoomed further.
+pub const MAX_SIDE: f64 = 4096.0;
 
 /// The bytes of an image, on disk or downloaded.
 #[derive(Clone)]
@@ -45,6 +46,14 @@ pub struct Info {
     /// A drawing stays sharp at any size.
     pub is_drawing: bool,
     pub frames: usize,
+}
+
+impl Info {
+    /// How many pixels wide the image gets when asked for `width`.
+    pub fn pixel_width(&self, width: f64) -> f64 {
+        let NSSize { width: own, height } = self.size;
+        width.min(if self.is_drawing { MAX_SIDE * own / own.max(height) } else { own })
+    }
 }
 
 impl Data {
@@ -71,7 +80,7 @@ impl Data {
         })
     }
 
-    /// Decodes the image `width` pixels wide, or at its own size if that is less.
+    /// Decodes the image `width` pixels wide, as far as `Info::pixel_width` allows.
     pub fn pixels(&self, info: Info, width: f64) -> Option<CFRetained<CGImage>> {
         autoreleasepool(|_| if info.is_drawing { self.draw_svg(info, width) } else { self.thumbnail(info, width) })
     }
@@ -107,7 +116,7 @@ impl Data {
     }
 
     fn thumbnail(&self, info: Info, width: f64) -> Option<CFRetained<CGImage>> {
-        let ratio = (width / info.size.width).min(1.0);
+        let ratio = info.pixel_width(width) / info.size.width;
         let side = (info.size.width.max(info.size.height) * ratio).ceil().max(1.0);
         let yes = NSNumber::new_bool(true);
         unsafe {
@@ -124,8 +133,7 @@ impl Data {
     fn draw_svg(&self, info: Info, width: f64) -> Option<CFRetained<CGImage>> {
         let text = adapt(&self.text()?);
         let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(text.as_bytes()))?;
-        let longest = info.size.width.max(info.size.height);
-        let ratio = (width / info.size.width).min(MAX_DRAWING_SIDE / longest);
+        let ratio = info.pixel_width(width) / info.size.width;
         let (width, height) = ((info.size.width * ratio).ceil().max(1.0), (info.size.height * ratio).ceil().max(1.0));
         let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
         let context = unsafe {
@@ -221,6 +229,12 @@ mod tests {
         assert_eq!(info, Info { size: NSSize::new(20.0, 10.0), is_drawing: true, frames: 1 });
         let image = data.pixels(info, 200.0).unwrap();
         assert_eq!((CGImage::width(Some(&image)), CGImage::height(Some(&image))), (200, 100));
+        // The longest side has a limit, whichever it is.
+        for (size, limit) in [("width='20' height='10'", (4096, 2048)), ("width='10' height='20'", (2048, 4096))] {
+            let data = svg_of(size);
+            let image = data.pixels(data.info().unwrap(), 9000.0).unwrap();
+            assert_eq!((CGImage::width(Some(&image)), CGImage::height(Some(&image))), limit);
+        }
     }
 
     #[test]

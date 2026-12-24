@@ -73,6 +73,17 @@ Everything built, a folder open in the sidebar.
 | Opening 32KB, in ms | 100 | 34 | 51 | 62 |
 | Opening 533KB, in ms | 1000 | 387 | 412 | 376 |
 
+These were taken on the built-in Retina screen. After the fixes that followed the
+final review, the same steps with the window in view on a 1920x1080 monitor, which
+has a quarter of the pixels, took 24.3 MB for one file, 24.1 with ten tabs, and
+24.5 after the 6000x4000 image. Before and after those fixes, one file took the
+same 31.3 MB with the window covered by others.
+
+In the first second after launch the app briefly takes about 125 MB, while macOS
+sets up its graphics.
+
+A 4 GB log that grew by a line five times cost 0.12 seconds of processor time.
+
 All 13,974 markdown files on the author's Desktop were parsed and laid out without
 a crash. The slowest, a table with 10,000 cells, took 2 seconds, and every other
 file less than 0.3.

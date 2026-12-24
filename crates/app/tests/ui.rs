@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 /// A temporary folder that is removed afterwards. With the second field set, the
-/// app remembers its state between runs.
+/// app starts with what it remembered in the run before.
 struct Folder(PathBuf, bool);
 
 impl Folder {
@@ -58,7 +58,7 @@ impl Folder {
         serde_json::from_str(&std::fs::read_to_string(state).unwrap()).unwrap()
     }
 
-    /// Lets the app remember its state between runs.
+    /// Lets each run start where the one before ended.
     fn remembering(mut self) -> Self {
         self.1 = true;
         self
@@ -73,12 +73,13 @@ impl Folder {
         let _ = std::fs::remove_file(&state);
         let commands = self.own("drive");
         std::fs::write(&commands, format!("{script}\nstate {}\nquit", state.display())).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mdview"));
-        if self.1 {
-            command.env("MDVIEW_SUPPORT_DIR", self.own("support"));
+        if !self.1 {
+            let _ = std::fs::remove_dir_all(self.own("support"));
         }
-        let mut app = command
+        let mut app = Command::new(env!("CARGO_BIN_EXE_mdview"))
             .current_dir(&self.0)
+            // Always, because saving the session also happens while people work.
+            .env("MDVIEW_SUPPORT_DIR", self.own("support"))
             .env("MDVIEW_DRIVE", &commands)
             .env("MDVIEW_TRASH", self.own("trash"))
             .stderr(Stdio::inherit())
@@ -742,6 +743,25 @@ fn the_next_launch_looks_like_the_last() {
 }
 
 #[test]
+fn a_window_comes_back_on_the_screen_it_was_on() {
+    // Says little on a computer with one screen.
+    let folder = Folder::new(&[("a.md", "a")]).remembering();
+    let screens: Vec<[f64; 4]> = serde_json::from_value(folder.drive("wait 1")["screens"].clone()).unwrap();
+    let launch = |frame: [f64; 4]| -> [f64; 4] {
+        let session = serde_json::json!({ "windows": [{ "folder": folder.path(""), "frame": frame }] });
+        std::fs::write(folder.own("support/session.json"), session.to_string()).unwrap();
+        serde_json::from_value(folder.drive("wait 1")["frame"].clone()).unwrap()
+    };
+    for [x, y, width, height] in &screens {
+        let frame = [x + width / 2.0 - 250.0, y + height / 2.0 - 150.0, 500.0, 300.0].map(f64::round);
+        assert_eq!(launch(frame), frame, "{screens:?}");
+    }
+    // The screen it was on is gone.
+    let [x, y, ..] = launch([90_000.0, 90_000.0, 500.0, 300.0]);
+    assert!(screens.iter().any(|s| x < s[0] + s[2] && y < s[1] + s[3]), "{x} {y}");
+}
+
+#[test]
 fn a_first_launch_offers_to_open_a_folder() {
     let folder = Folder::new(&[("a.md", "a")]).remembering();
     assert_eq!(folder.drive("wait 50")["offers_folder"], true);
@@ -823,4 +843,128 @@ fn nested_lists_look_as_in_vs_code() {
         let gap = height(nested) - flat;
         assert!((9.0..11.0).contains(&gap), "{nested:?}: {gap}");
     }
+}
+
+#[test]
+fn edits_are_never_dropped_silently() {
+    // The session is saved a second after a file is opened, and other things
+    // also happen before the first key is pressed.
+    let files = [("a.txt", "old"), ("b.txt", "b"), ("docs/c.md", "c")];
+    std::thread::scope(|scope| {
+        for before in ["wait 1500", "wait 1500\ntype Y\nundo\nwait 1500", "open b.txt\nactivate a.txt\ntrash b.txt", "expand docs\nwait 1500"] {
+            scope.spawn(move || {
+                let folder = Folder::new(&files);
+                let edit = format!("folder .\nopen a.txt\n{before}\ntype X");
+                let s = folder.drive(&edit);
+                assert_eq!((s["text"].as_str(), &s["tabs"][0]["dirty"]), (Some("Xold"), &true.into()), "{before}");
+                let folder = Folder::new(&files);
+                folder.drive(&format!("{edit}\nsave"));
+                assert_eq!(std::fs::read_to_string(folder.path("a.txt")).unwrap(), "Xold", "{before}");
+            });
+        }
+        // Raw text that was already open at launch.
+        scope.spawn(|| {
+            let folder = Folder::new(&[("a.md", "old")]).remembering();
+            folder.drive("open a.md\ntoggle");
+            folder.drive("wait 1500\ntype X\nsave");
+            assert_eq!(std::fs::read_to_string(folder.path("a.md")).unwrap(), "Xold");
+        });
+    });
+}
+
+#[test]
+fn text_that_turns_into_something_else_is_no_longer_editable() {
+    let folder = Folder::new(&[("a.txt", "old"), ("new", "\0\0\0")]);
+    let s = folder.drive("open a.txt\ncopy-over new a.txt\nwait 500");
+    assert_eq!(s["text"].as_str().map(str::trim), Some("Mdview can't show this file."));
+}
+
+#[test]
+fn a_recovered_edit_is_shown_wherever_the_file_is() {
+    let folder = Folder::new(&[("in/a.md", "a"), ("out/b.txt", "old")]).remembering();
+    folder.run("folder in\nopen out/b.txt\ntype X\nwait 2500\nkill");
+    let s = folder.peek();
+    assert_eq!((names(&s), s["text"].as_str(), &s["tabs"][0]["dirty"]), (vec!["b.txt"], Some("Xold"), &true.into()));
+    folder.drive("type Y\nsave");
+    assert_eq!(std::fs::read_to_string(folder.path("out/b.txt")).unwrap(), "YXold");
+}
+
+#[test]
+fn a_document_that_leads_to_something_else_is_not_opened() {
+    let page = "[link](report.pdf) [real](real.pdf) [linked](linked.pdf) [notes](notes)";
+    let folder = Folder::new(&[("a.md", page), ("x/run.terminal", "<plist/>"), ("real.pdf", "%PDF"), ("notes.md", "n")]);
+    for (from, to) in [("report.pdf", "x/run.terminal"), ("linked.pdf", "real.pdf"), ("notes", "notes.md")] {
+        std::os::unix::fs::symlink(to, folder.path(from)).unwrap();
+    }
+    let click = |n: usize| folder.drive(&format!("open a.md\nclick-link {n}"));
+    let s = click(0);
+    assert_eq!((s["notice"].as_str(), s["opened_outside"].as_array().unwrap().len()), (Some("Mdview can't show this file"), 0));
+    // macOS is given the file itself, never a link to it.
+    for n in [1, 2] {
+        assert!(click(n)["opened_outside"][0].as_str().unwrap().ends_with("/real.pdf"));
+    }
+    assert_eq!(names(&click(3)), ["a.md", "notes"]);
+}
+
+#[test]
+fn an_image_in_a_tiny_window_does_no_harm() {
+    let folder = Folder::new(&[("a.svg", SVG)]);
+    for size in ["100 100", "200 800", "900 35"] {
+        let s = folder.drive(&format!("open a.svg\nresize {size}\nzoom in\nzoom reset\nresize 900 700\nwait-images"));
+        assert!(s["image_zoom"].as_f64().unwrap() > 0.2, "{size}: {s}");
+    }
+    // macOS keeps to this while the edge of the window is dragged.
+    assert_eq!(folder.drive("wait 1")["least_size"], serde_json::json!([400.0, 270.0]));
+}
+
+/// A picture that takes little space on disk and four bytes per pixel in memory.
+fn bmp(width: u32, height: u32) -> Vec<u8> {
+    let row = width.div_ceil(32) * 4;
+    let mut out = b"BM".to_vec();
+    for n in [62 + row * height, 0, 62, 40, width, height, 1 | 1 << 16, 0, row * height, 2835, 2835, 2, 2, 0xff_0000, 0x00_00ff] {
+        out.extend(n.to_le_bytes());
+    }
+    out.resize((62 + row * height) as usize, 0);
+    out
+}
+
+#[test]
+fn images_load_once_and_then_rest() {
+    let tall = SVG.replace("2000", "800").replace("1000", "6000");
+    let files = [("tall.md", "![x](tall.svg)"), ("tall.svg", tall.as_str()), ("two.md", "![x](1.bmp) ![x](2.bmp)")];
+    std::thread::scope(|scope| {
+        for (script, most) in [("open tall.md", 1), ("open two.md", 1), ("open tall.svg\nzoom in\nzoom in\nzoom in", 4), ("open two.md\nscroll-y 3900", 2)] {
+            scope.spawn(move || {
+                let folder = Folder::new(&files);
+                std::fs::write(folder.path("1.bmp"), bmp(1700, 8000)).unwrap();
+                std::fs::write(folder.path("2.bmp"), bmp(1700, 8001)).unwrap();
+                let s = folder.drive(&format!("{script}\nwait 2000"));
+                assert!(s["images"]["loads"].as_u64().unwrap() <= most, "{script}: {}", s["images"]);
+            });
+        }
+    });
+}
+
+#[test]
+fn the_keyboard_stays_with_the_content() {
+    let folder = Folder::new(&[("a.md", "a"), ("b.txt", "b")]);
+    let focus = |script: &str| folder.drive(script)["focus"].as_str().unwrap().to_owned();
+    assert_eq!(focus("open a.md\ntoggle\nzoom in"), "editor");
+    assert_eq!(focus("open a.md\ntoggle\nwrite a.md new\nwait 500"), "editor");
+    assert_eq!(focus("open b.txt\nopen a.md\ntoggle\nactivate b.txt"), "editor");
+    assert_eq!(focus("open a.md\ntoggle\nopen b.txt\nclose\ntoggle"), "page");
+    // A click in the list leaves the arrow keys there.
+    assert_eq!(focus("folder .\nfocus-sidebar\nclick a.md\nclick b.txt\nzoom in"), "other");
+}
+
+#[test]
+fn a_closed_window_stops_its_moving_image() {
+    let folder = Folder::new(&[("one/a.md", "a"), ("two/b.md", "b")]);
+    // Two frames of 2 by 1 pixels, for ever.
+    let frame = b"!\xf9\x04\0\x05\0\0\0,\0\0\0\0\x02\0\x01\0\0\x02\x02D\x01\0";
+    let head = b"GIF89a\x02\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xff\x0bNETSCAPE2.0\x03\x01\0\0\0";
+    std::fs::write(folder.path("two/m.gif"), [head.as_slice(), frame, frame, b";"].concat()).unwrap();
+    let open = "open-path one\nopen-path two/m.gif\nwait 200\nwatch-image";
+    assert_eq!(folder.drive(open)["image_alive"], true);
+    assert_eq!(folder.drive(&format!("{open}\nclose-window\nwait 300"))["image_alive"], false);
 }

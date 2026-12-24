@@ -25,9 +25,9 @@ use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
-     NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use crate::alert::ask;
 use crate::decode::file_url;
@@ -109,6 +109,8 @@ impl Window {
         ns.setTitlebarAppearsTransparent(true);
         ns.setBackgroundColor(Some(&color(DARK_MODERN.sidebar_bg)));
         ns.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        // As small as VS Code gets.
+        ns.setContentMinSize(NSSize::new(400.0, 270.0));
         ns.center();
 
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), frame);
@@ -215,7 +217,6 @@ impl Window {
         self.remember_place();
         let tabs = self.tabs.borrow();
         let active = tabs.active().map(|t| t.id);
-        let frame = self.ns.frame();
         let mut expanded: Vec<_> = self.sidebar.listed().into_iter().filter(|p| Some(p) != self.sidebar.folder().as_ref()).collect();
         // Outer folders first, so that inner ones can be found.
         expanded.sort();
@@ -226,7 +227,7 @@ impl Window {
                 .map(|t| TabState { path: t.path.clone(), temporary: t.temporary, raw: t.mode == Mode::Raw, anchor: t.anchor })
                 .collect(),
             active: tabs.iter().position(|t| Some(t.id) == active).unwrap_or(0),
-            frame: [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
+            frame: edges(self.ns.frame()),
             sidebar_width: self.sidebar.view().frame().size.width,
             sidebar_visible: !self.sidebar.view().isHidden(),
             expanded,
@@ -239,8 +240,15 @@ impl Window {
         let [x, y, width, height] = state.frame;
         if width >= 200.0 && height >= 200.0 {
             let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
-            // The screen it was on may be gone.
-            self.ns.setFrame_display(self.ns.constrainFrameRect_toScreen(frame, self.ns.screen().as_deref()), false);
+            // On the screen it was on, which may be gone by now.
+            let shared = |s: &NSScreen| {
+                let both = NSIntersectionRect(s.frame(), frame).size;
+                both.width * both.height
+            };
+            let screens = NSScreen::screens(self.ns.mtm());
+            let screen = screens.iter().filter(|s| shared(s) > 0.0).max_by(|a, b| shared(a).total_cmp(&shared(b)));
+            let screen = screen.or_else(|| self.ns.screen());
+            self.ns.setFrame_display(self.ns.constrainFrameRect_toScreen(frame, screen.as_deref()), false);
             if state.sidebar_width > 0.0 {
                 self.split.setPosition_ofDividerAtIndex(state.sidebar_width, 0);
             }
@@ -465,7 +473,7 @@ impl Window {
                 return self.notify(&format!("No permission to read {}", file_name(path)), None);
             }
             Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
-            Ok(FileKind::External) => return self.open_outside(&file_url(path)),
+            Ok(FileKind::External) => return self.open_outside(&file_url(&real_path(path))),
             Ok(FileKind::Blocked) => return self.notify("Mdview can't show this file", Some(path)),
             Ok(FileKind::Markdown | FileKind::Image | FileKind::Text) => {}
         }
@@ -601,6 +609,22 @@ impl Window {
         self.focus_content();
     }
 
+    fn has_focus(&self, view: &NSResponder) -> bool {
+        self.ns.firstResponder().is_some_and(|r| std::ptr::eq(&*r, view))
+    }
+
+    /// Runs `load`, which replaces the content. If the keyboard was with the old
+    /// content, it moves to the new.
+    fn swap_content(&self, load: impl FnOnce(&Self)) {
+        let editor = self.editor.borrow().as_ref().is_some_and(|e| self.has_focus(e.text_view()));
+        let had_focus = editor || self.has_focus(self.md.page());
+        load(self);
+        // The window itself has it when nothing else does.
+        if had_focus || self.has_focus(&self.ns) {
+            self.focus_content();
+        }
+    }
+
     fn focus_content(&self) {
         match &*self.editor.borrow() {
             Some(editor) => self.ns.makeFirstResponder(Some(editor.text_view())),
@@ -611,7 +635,12 @@ impl Window {
     fn edited(&self, event: EditorEvent) {
         let mut tabs = self.tabs.borrow_mut();
         let Some(tab) = tabs.active_mut() else { return };
-        let Some(file) = &mut tab.file else { return };
+        let Some(file) = &mut tab.file else {
+            // Every text that can be edited has its file in memory.
+            debug_assert!(false, "typed into a text without a file");
+            drop(tabs);
+            return self.notify("This edit can't be saved. Copy your text and open the file again.", None);
+        };
         let was_dirty = file.buffer.is_dirty();
         let undone = match event {
             EditorEvent::Typed(t) => {
@@ -649,12 +678,11 @@ impl Window {
         }
     }
 
-    /// Notes how far the shown tab is scrolled, before its content goes away.
+    /// Notes how far the shown tab is scrolled.
     fn remember_place(&self) {
         let mut tabs = self.tabs.borrow_mut();
         if let Some(tab) = self.shown.get().and_then(|id| tabs.get_mut(id)) {
             tab.anchor = self.place();
-            tab.file.take_if(|f| !f.buffer.is_dirty() && !f.buffer.has_history());
         }
     }
 
@@ -663,13 +691,18 @@ impl Window {
         let active = self.tabs.borrow().active().map(|t| t.id);
         if active != self.shown.get() {
             self.remember_place();
-            // The old content goes first, so two documents are never held at once.
-            self.md.clear();
-            self.drop_image();
-            self.drop_editor();
-            self.open_details.borrow_mut().clear();
-            self.shown.set(active);
-            self.load();
+            if let Some(old) = self.shown.get() {
+                self.tabs.borrow_mut().get_mut(old).into_iter().for_each(Tab::free_text);
+            }
+            self.swap_content(|w| {
+                // The old content goes first, so two documents are never held at once.
+                w.md.clear();
+                w.drop_image();
+                w.drop_editor();
+                w.open_details.borrow_mut().clear();
+                w.shown.set(active);
+                w.load();
+            });
             let anchor = self.tabs.borrow().active().map_or(0, |t| t.anchor);
             self.go_to(anchor);
             release_soon();
@@ -790,17 +823,17 @@ impl Window {
                     wraps: matches!(lang, None | Some("markdown")),
                 });
             } else {
-                self.drop_editor();
                 self.shown_stamp.set(file.map(|f| f.stamp));
                 self.show_markdown(&path, &markdown::parse(text));
             }
         }
         if !is_raw && let Some(tab) = self.tabs.borrow_mut().active_mut() {
             // Rendering is all that needed the text.
-            tab.file.take_if(|f| !f.buffer.is_dirty() && !f.buffer.has_history());
+            tab.free_text();
         }
     }
 
+    /// Shows a page in place of a text or an image.
     fn show_markdown(&self, path: &Path, doc: &Document) {
         let options = RenderOptions {
             zoom: self.zoom.get(),
@@ -808,6 +841,8 @@ impl Window {
             base_dir: path.parent().unwrap_or(Path::new("/")),
             images: self.md.images(),
         };
+        self.drop_editor();
+        self.drop_image();
         self.md.show(render(doc, &options));
     }
 
@@ -846,7 +881,7 @@ impl Window {
     fn reload(&self) {
         let anchor = self.place();
         let selection = self.editor.borrow().as_ref().map(|e| e.text_view().selectedRange());
-        self.load();
+        self.swap_content(Self::load);
         self.go_to(anchor);
         if let (Some(selection), Some(editor)) = (selection, &*self.editor.borrow())
             && selection.location + selection.length <= editor.text_view().string().length()
@@ -877,7 +912,7 @@ impl Window {
     }
 
     /// The image on screen, if the shown tab is one.
-    fn shown_image(&self) -> Option<Retained<ImageView>> {
+    pub fn shown_image(&self) -> Option<Retained<ImageView>> {
         self.image.borrow().clone()
     }
 
@@ -1028,6 +1063,11 @@ impl Window {
     }
 
     #[cfg(feature = "drive")]
+    pub fn close_window(&self) {
+        self.ns.performClose(None);
+    }
+
+    #[cfg(feature = "drive")]
     pub fn draw_now(&self) {
         self.ns.displayIfNeeded();
     }
@@ -1081,10 +1121,22 @@ impl Window {
             "quick_open": self.quick.borrow().is_some(),
             "offers_folder": self.welcome.borrow().is_some(),
             "window_size": self.ns.contentView().map(|v| [v.frame().size.width, v.frame().size.height]),
+            "frame": edges(self.ns.frame()),
+            "screens": NSScreen::screens(self.ns.mtm()).iter().map(|s| edges(s.frame())).collect::<Vec<_>>(),
+            "least_size": [self.ns.contentMinSize().width, self.ns.contentMinSize().height],
             "opened_outside": *self.opened_outside.borrow(),
             "image_edges": self.md.image_edges(),
             "image_zoom": image.as_ref().map(|view| view.zoom()),
-            "images": { "shown": images.0, "failed": images.1 },
+            "images": { "shown": images.0, "failed": images.1, "loads": images.2 },
+            "focus": if self.has_focus(self.md.page()) {
+                "page"
+            } else if self.editor.borrow().as_ref().is_some_and(|e| self.has_focus(e.text_view())) {
+                "editor"
+            } else if self.has_focus(&self.ns) {
+                "nothing"
+            } else {
+                "other"
+            },
             "is_8_bit": crate::page::is_8_bit(match &image {
                 Some(view) => view,
                 None => self.md.page(),
@@ -1096,6 +1148,10 @@ impl Window {
 
 fn rect(width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height))
+}
+
+fn edges(frame: NSRect) -> [f64; 4] {
+    [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height]
 }
 
 fn file_name(path: &Path) -> String {

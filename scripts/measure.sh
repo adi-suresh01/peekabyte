@@ -12,7 +12,8 @@
 #
 # Memory is the physical footprint, the figure Activity Monitor shows. It is
 # read 10 seconds after the last action. Each run is its own process, so
-# running them at the same time does not change what each one uses.
+# running them at the same time does not change what each one uses. macOS takes
+# memory away from windows nobody can see, so keep the main screen clear.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,7 +30,11 @@ trap 'kill $(cat "$tmp"/*.pid 2>/dev/null) 2>/dev/null || true; rm -rf "$tmp"' E
 # start NAME: runs the app with the commands on stdin.
 start() {
   cat > "$tmp/$1.drive"
-  MDVIEW_DRIVE="$tmp/$1.drive" "$app" 2> "$tmp/$1.err" &
+  # With a folder to save the session in, as the installed app has. The window
+  # is put on the main screen, because a sharper screen takes more memory.
+  mkdir "$tmp/$1.support"
+  echo '{"windows": [{"frame": [100, 100, 1200, 800]}]}' > "$tmp/$1.support/session.json"
+  MDVIEW_SUPPORT_DIR="$tmp/$1.support" MDVIEW_DRIVE="$tmp/$1.drive" "$app" 2> "$tmp/$1.err" &
   echo $! > "$tmp/$1.pid"
 }
 

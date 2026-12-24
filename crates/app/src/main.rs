@@ -251,10 +251,15 @@ impl AppDelegate {
         let mut paths = self.ivars().waiting.take().unwrap_or_default();
         paths.extend(std::env::args_os().skip(1).map(PathBuf::from));
         if paths.is_empty() {
-            for state in &session.windows {
-                // Edits go back to the window of their folder.
-                let folder = state.folder.as_deref();
-                let (own, rest) = copies.into_iter().partition(|c| folder.is_some_and(|f| c.path.starts_with(f)));
+            // Edits go back to the window that had the file open, or else to the
+            // one of its folder.
+            let windows = &session.windows;
+            let owner = |path: &Path| {
+                let open = windows.iter().position(|w| w.tabs.iter().any(|t| t.path == path));
+                open.or_else(|| windows.iter().position(|w| w.folder.as_ref().is_some_and(|f| path.starts_with(f))))
+            };
+            for (i, state) in windows.iter().enumerate() {
+                let (own, rest) = copies.into_iter().partition(|c| owner(&c.path) == Some(i));
                 copies = rest;
                 self.new_window().restore(state, own);
             }
