@@ -102,3 +102,11 @@ views. The `drive` feature adds a test driver and is not in the installed app.
 - A table with thousands of rows takes a second or two to open.
 
 [Decisions and known gaps](docs/decisions.md) has the complete list.
+
+## License
+
+[MIT](LICENSE). The font for formulas is STIX Two Math, under the
+[SIL Open Font License](crates/app/fonts/OFL-STIXTwoMath.txt).
+
+Peekabyte is not made by Microsoft and has nothing to do with it. The colors are those
+of VS Code's default themes.

@@ -3,6 +3,7 @@ name = "peekabyte"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [features]
 # Test driver that reads commands from a file. Never enabled in the installed app.
