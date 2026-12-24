@@ -1635,7 +1635,7 @@ fn a_pdf_of_pictures_says_that_there_is_no_text() {
     let s = folder.drive("open a.pdf\nfind\nfind-type a\nwait-find");
     assert_eq!(s["find"]["label"], "No text");
     let s = folder.drive("open a.pdf\npdf-drag 1 50 50 1 300 300");
-    assert_eq!((&s["pdf"]["selected"], s["notice"].as_str()), (&Value::Null, Some("This page is a picture, without text to select")));
+    assert_eq!((&s["pdf"]["selected"], s["notice"].as_str()), (&Value::Null, Some("This page has no text to select")));
     // A click alone means nothing.
     assert_eq!(folder.drive("open a.pdf\npdf-click 1 50 50 1")["notice"], Value::Null);
 }

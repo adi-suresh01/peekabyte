@@ -125,7 +125,7 @@ impl PdfPages {
         let (page, x, y) = self.under(state.pressed.get());
         if state.is_dragging.replace(false) {
             if self.selection().is_none() && self.page_text(page).is_empty() {
-                self.tell(PdfEvent::Notice("This page is a picture, without text to select"));
+                self.tell(PdfEvent::Notice("This page has no text to select"));
             }
         } else if is_link && self.is_link(page, x, y) {
             self.follow_link(page, x, y);

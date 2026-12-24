@@ -6,8 +6,8 @@ views: no browser inside, no background processes.
 
 ![A markdown file open in Wisp](docs/screenshots/wisp.png)
 
-It shows markdown, images and text files in tabs next to a folder sidebar, and
-edits text. Everything else opens in its usual app. Programs and scripts are
+It shows markdown, PDFs, images and text files in tabs next to a folder sidebar,
+and edits text. Everything else opens in its usual app. Programs and scripts are
 never run.
 
 ## Install
@@ -54,6 +54,9 @@ In the sidebar, one click previews a file and a double click keeps its tab.
 Right-click for new files, renaming and Move to Trash.
 
 The theme is under View > Theme: dark, light, or the same as macOS.
+
+In a PDF, drag to select, double click for a word, three clicks for a line, and
+Cmd+A for everything. Cmd+C copies, Cmd+F finds, and links can be clicked.
 
 ## Your files
 

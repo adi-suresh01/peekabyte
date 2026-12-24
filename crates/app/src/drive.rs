@@ -32,13 +32,15 @@ pub struct Driver {
     find_time: Duration,
     /// The most memory used while going through a PDF.
     most: u64,
+    /// How long each step through a PDF took, with everything on it.
+    steps: Vec<Duration>,
 }
 
 pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("WISP_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("WISP_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0 });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, steps: Vec::new() });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -185,7 +187,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         // Through the window, as from the keyboard.
         "press-escape" => window.press("\u{1b}", 53),
         "pdf-step" => {
+            let started = Instant::now();
             window.with_pdf(|p| p.scroll_by(arg.parse().expect("takes points")));
+            set(&|d| d.steps.push(started.elapsed()));
             set(&|d| d.most = d.most.max(crate::memory::footprint()));
         }
         // Under load, the window can take a while to appear.
@@ -232,6 +236,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             // As with `copy-all`.
             let board = NSPasteboard::pasteboardWithUniqueName();
             window.with_pdf(|p| p.copy_to(&board));
+            set(&|d| d.most = d.most.max(crate::memory::footprint()));
             let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
             set(&|d| d.clipboard = text.clone());
         }
@@ -421,6 +426,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
             state["most_mb"] = app.ivars().driver.borrow().as_ref().map(|d| d.most >> 20).into();
+            let mut steps = app.ivars().driver.borrow().as_ref().map_or_else(Vec::new, |d| d.steps.clone());
+            steps.sort_unstable();
+            state["step_us"] = [0.5, 0.95].map(|share| steps.get((steps.len() as f64 * share) as usize).map(|s| s.as_micros() as u64)).to_vec().into();
             state["find_ms"] = app.ivars().driver.borrow().as_ref().map(|d| d.find_time.as_millis() as u64).into();
             state["launch_ms"] = app.ivars().first_shown.get().map(|t| t.as_millis() as u64).into();
             // Written under another name first, so a waiting script never reads half a file.

@@ -126,3 +126,33 @@ colors saved another 10 MB in a window of normal size.
 All 553 PDFs on the author's Desktop were opened and drawn at the start, middle and
 end. 551 were shown, one needs a password and one is an empty file. The median took
 22 ms and the slowest 209, and memory never went above 38 MB.
+
+### With selecting, copying, finding and links
+
+The same window, one app at a time, 300 pages of text with 1 million letters, read 3.5
+seconds after each step.
+
+| After | MB |
+|---|---|
+| Nothing, an empty window | 19.5 |
+| Opening the file | 20.0 |
+| Scrolling through all pages | 20.0 |
+| Selecting and copying a word | 19.8 |
+| Selecting and copying all 300 pages | 20.8 |
+| Finding 10,015 matches, with the bar open | 22.0 |
+| Going through 20 of them | 22.1 |
+| Closing the bar | 21.4 |
+
+At most it took 25 MB while copying everything, 29 while searching, and 53 while
+scrolling fast. Apple's PDFKit alone takes 147 to search the same file in one go.
+
+| Time, in ms | |
+|---|---|
+| First search, all 300 pages | 595 |
+| The next one | 10 |
+| What marks add to a scroll step, 20,000 matches | 0.5, at most 10 on a new page |
+
+565 PDFs on the author's Desktop were read without a crash: every letter on the first,
+middle and last page of each was inside the page, and all 3,986 links tried lead
+somewhere. In 563 files and 1,126 searches, nothing was found less often than by
+PDFKit, which misses phrases that go on in the next line.
