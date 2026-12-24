@@ -58,3 +58,21 @@ sets up its graphics hardware for a window and sometimes does not.
 | Ten files open as tabs | 43.0 | 42.9 |
 | After opening and closing 20 more files | 43.3 | 42.9 |
 | Before, then after a 6000x4000 image was opened, zoomed and closed | 39.5, 39.7 | 39.5, 39.8 |
+
+## Final figures
+
+Everything built, a folder open in the sidebar.
+
+| | Limit | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|---|
+| One file open | 60 | 43.8 | 44.1 | 44.3 |
+| Added by nine more tabs | 10 | 0.1 | 0.1 | 0.1 |
+| Added by opening and closing 20 files | 10 | 0.1 | 0.1 | 0.1 |
+| Added by a 6000x4000 image, once closed | 10 | 0.2 | 0.9 | 0.1 |
+| Launch, in ms | 500 | 144 | 148 | 145 |
+| Opening 32KB, in ms | 100 | 34 | 51 | 62 |
+| Opening 533KB, in ms | 1000 | 387 | 412 | 376 |
+
+All 13,974 markdown files on the author's Desktop were parsed and laid out without
+a crash. The slowest, a table with 10,000 cells, took 2 seconds, and every other
+file less than 0.3.

@@ -38,6 +38,9 @@ const CELL_PADDING: f64 = 5.0;
 const SMALL_GAP: f64 = 0.7 * BODY_SIZE;
 const HEADING_SIZES: [f64; 6] = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85];
 
+/// Bullets by how deep a list is nested, as browsers draw them.
+const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
+
 /// Starts the line of a list item, before the tab, marker and second tab.
 pub const MARKER_START: &str = "\u{200b}\t";
 /// Attribute on the line break that ends a table cell with another to its right.
@@ -96,6 +99,8 @@ struct Place {
     text_gap: Option<f64>,
     /// Bullet or number to put before the first line.
     marker: Option<String>,
+    /// How many lists it is in.
+    depth: usize,
 }
 
 /// Look of the text in one paragraph.
@@ -363,11 +368,14 @@ impl<'a> Renderer<'a> {
                 (Some(true), _) => "\u{2611}".to_owned(),
                 (Some(false), _) => "\u{2610}".to_owned(),
                 (None, Some(n)) => format!("{}.", n + i as u64),
-                (None, None) => "\u{2022}".to_owned(),
+                (None, None) => BULLETS[place.depth.min(BULLETS.len() - 1)].to_owned(),
             };
             let last = i + 1 == items.len();
             let text_gap = if item.loose { SMALL_GAP } else { 0.0 };
             let gap = if last { place.gap } else { text_gap };
+            // The space below a nested list or box counts, but only once.
+            let inner = Place { text_gap: Some(text_gap), ..Place::default() };
+            let gap = item.blocks.last().map_or(gap, |b| gap.max(inner.gap_below(&b.kind)));
             let place = Place {
                 boxes: place.boxes.clone(),
                 indent: place.indent + LIST_INDENT,
@@ -375,6 +383,7 @@ impl<'a> Renderer<'a> {
                 text_gap: Some(text_gap),
                 marker: Some(marker),
                 outside: place.outside,
+                depth: place.depth + 1,
             };
             if item.blocks.is_empty() {
                 self.paragraph(&[], BODY, &place);
@@ -599,7 +608,7 @@ const EDGES: [NSRectEdge; 4] = [NSRectEdge::MinX, NSRectEdge::MaxX, NSRectEdge::
 fn inside(place: &Place, frame: Retained<NSTextBlock>) -> Place {
     let mut boxes = place.boxes.clone();
     boxes.push(frame);
-    Place { boxes, ..Place::default() }
+    Place { boxes, depth: place.depth, ..Place::default() }
 }
 
 impl Place {

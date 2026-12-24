@@ -808,3 +808,19 @@ fn a_huge_table_is_complete_and_its_end_can_be_reached() {
     assert!(s["height"].as_f64().unwrap() > 1200.0 * 30.0, "{}", s["height"]);
     assert!(s["scroll"].as_f64().unwrap() > 1200.0 * 25.0, "{}", s["scroll"]);
 }
+
+#[test]
+fn nested_lists_look_as_in_vs_code() {
+    let s = drive(&[("a.md", "- a\n  - b\n    - c\n      - d\n\n1. e\n   - f")], "open a.md");
+    let text = s["text"].as_str().unwrap();
+    for item in ["\u{2022}\ta", "\u{25e6}\tb", "\u{25aa}\tc", "\u{25aa}\td", "1.\te", "\u{25e6}\tf"] {
+        assert!(text.contains(item), "{item:?} in {text:?}");
+    }
+    // A nested list leaves a gap before the next item, once, however deep it is.
+    let height = |page: &str| drive(&[("a.md", page)], "resize 900 100\nopen a.md")["text_height"].as_f64().unwrap();
+    let flat = height("- a\n- b\n- c\n- d");
+    for nested in ["- a\n  - b\n- c\n- d", "- a\n  - b\n    - c\n- d"] {
+        let gap = height(nested) - flat;
+        assert!((9.0..11.0).contains(&gap), "{nested:?}: {gap}");
+    }
+}

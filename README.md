@@ -1,0 +1,81 @@
+# Mdview
+
+A small markdown viewer for macOS that looks and feels like VS Code's preview,
+in about 40 MB of memory instead of 1.3 GB. Written in Rust with macOS's own
+views: no browser inside, no background processes.
+
+![A markdown file open in Mdview](docs/screenshots/mdview.png)
+
+It shows markdown, images and text files in tabs next to a folder sidebar, and
+edits text. Everything else opens in its usual app. Programs and scripts are
+never run.
+
+## Install
+
+Needs macOS 14 or later and [Rust](https://rustup.rs).
+
+```sh
+scripts/install.sh
+```
+
+This puts `Mdview.app` in `~/Applications` and the `md` command in
+`~/.local/bin`. Run it again to update.
+
+```sh
+md .            # open a folder
+md notes.md     # open a file
+md              # bring back what was open last
+```
+
+To open markdown files with a double click, choose Get Info on one in Finder,
+pick Mdview under "Open with", and click "Change All". The app never makes itself
+the default.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| Cmd+Shift+V | Switch between the page and its raw text |
+| Cmd+S | Save |
+| Cmd+P | Go to a file by a few letters of its name |
+| Cmd+O | Open a file or folder |
+| Cmd+W, Cmd+Shift+T | Close a tab, bring it back |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
+| Cmd+F, Cmd+G | Find, find next |
+| Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, back to normal |
+| Cmd+B, Cmd+Shift+E | Show or hide the sidebar, go to it |
+
+In the sidebar, one click previews a file and a double click keeps its tab.
+Right-click for new files, renaming and Move to Trash.
+
+## Your files
+
+- Nothing is saved until you press Cmd+S. A save either finishes or leaves the
+  old file as it was.
+- Unsaved edits survive a crash or power loss. Copies are kept in
+  `~/Library/Application Support/Mdview` until you save or give up the edits.
+- If another program changes an open file, the page updates by itself. If you
+  have unsaved edits, they stay, and saving asks first.
+- The network is used only for images that a markdown file loads over https.
+
+## Changing the theme
+
+Every color is in `crates/core/src/theme.rs`. Change it there and run
+`scripts/install.sh`. A test makes sure no color hides anywhere else.
+
+## Development
+
+```sh
+cargo test --workspace --features mdview/drive   # all tests; drives the real app
+scripts/measure.sh one ten churn image           # memory, fails over its limits
+scripts/measure.sh speed                         # launch and opening times
+```
+
+`crates/core` holds everything that is not user interface, `crates/app` the macOS
+views. The `drive` feature adds a test driver and is not in the installed app.
+[The measurements](docs/measurements.md) show what the choices achieved.
+
+## Limits
+
+- Mermaid diagrams and math show as code.
+- A table with thousands of rows takes a second or two to open.
