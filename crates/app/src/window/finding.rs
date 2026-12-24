@@ -24,6 +24,8 @@ pub struct Finding {
     query: RefCell<String>,
     /// Where to look from, in UTF-16 units.
     origin: Cell<usize>,
+    /// Matches are marked without the bar, because a search led here.
+    is_marked: Cell<bool>,
 }
 
 #[cfg(feature = "drive")]
@@ -50,12 +52,12 @@ impl Window {
         let replaces = replace && self.editor.borrow().as_ref().is_some_and(|e| e.text_view().isEditable());
         let open = self.finding.bar.borrow().clone();
         // What is selected is likely what to look for.
-        let selected = self.searchable().filter(|_| !open.as_ref().is_some_and(|b| b.has_focus())).and_then(|(view, _)| {
+        let selected = if open.as_ref().is_some_and(|b| b.has_focus()) { None } else { self.selected_line() };
+        if let Some((view, _)) = self.searchable() {
             let range = view.selectedRange();
-            self.finding.origin.set(if range.length > 0 || self.editor.borrow().is_some() { range.location } else { top_char(&view).unwrap_or(0) });
-            let text = (1..=200).contains(&range.length).then(|| view.string().substringWithRange(range).to_string())?;
-            (!text.contains(['\n', '\r', '\u{fffc}'])).then_some(text)
-        });
+            let is_place = range.length > 0 || self.editor.borrow().is_some();
+            self.finding.origin.set(if is_place { range.location } else { top_char(&view).unwrap_or(0) });
+        }
         let bar = match open {
             Some(bar) if bar.replaces() || !replaces => bar,
             old => {
@@ -80,6 +82,14 @@ impl Window {
         }
         bar.focus();
         self.look(true);
+    }
+
+    /// The selected text, if it is short and within one line.
+    pub fn selected_line(&self) -> Option<String> {
+        let (view, _) = self.searchable()?;
+        let range = view.selectedRange();
+        let text = (1..=200).contains(&range.length).then(|| view.string().substringWithRange(range).to_string())?;
+        (!text.contains(['\n', '\r', '\u{fffc}'])).then_some(text)
     }
 
     fn found(&self, event: FindEvent) {
@@ -171,6 +181,31 @@ impl Window {
         }
     }
 
+    /// Marks what was searched for, and goes to the match that `choose` picks.
+    pub fn mark(&self, query: &str, choose: impl FnOnce(&[(u32, u32)]) -> Option<usize>) {
+        if let Some(bar) = &*self.finding.bar.borrow() {
+            bar.set_query(query);
+        }
+        *self.finding.query.borrow_mut() = query.to_owned();
+        self.finding.is_marked.set(true);
+        self.look(false);
+        let Some((view, layout)) = self.searchable() else { return };
+        let marks: Vec<_> = (0..layout.marks()).filter_map(|i| layout.mark(i)).collect();
+        if let Some(i) = choose(&marks) {
+            layout.set_current(i);
+            self.finding.origin.set(marks[i].0 as usize);
+            self.show_mark(&view, marks[i]);
+        }
+        self.update_count();
+    }
+
+    /// Takes the marks of a search away.
+    pub fn unmark(&self) {
+        if self.finding.is_marked.replace(false) && self.finding.bar.borrow().is_none() {
+            self.clear_marks();
+        }
+    }
+
     fn clear_marks(&self) {
         if let Some((view, layout)) = self.searchable().filter(|(_, l)| l.marks() > 0) {
             layout.set_marks(Vec::new(), 0);
@@ -186,6 +221,7 @@ impl Window {
         {
             view.setSelectedRange(NSRange::new(mark.0 as usize, mark.1 as usize));
         }
+        self.finding.is_marked.set(false);
         self.clear_marks();
         self.focus_content();
         bar.removeFromSuperview();
@@ -193,13 +229,14 @@ impl Window {
 
     /// Looks again after the content has changed, without going anywhere.
     pub fn look_again(&self) {
-        if self.finding.bar.borrow().is_some() {
+        if self.finding.bar.borrow().is_some() || self.finding.is_marked.get() {
             self.look(false);
         }
     }
 
     /// Looks again in other content, from what is at its top.
     pub fn look_elsewhere(&self) {
+        self.unmark();
         self.finding.origin.set(self.searchable().and_then(|(view, _)| top_char(&view)).unwrap_or(0));
         self.look_again();
     }

@@ -11,7 +11,7 @@ use std::time::SystemTime;
 /// Larger files can be read but not edited.
 pub const MAX_EDIT: u64 = 5 * 1024 * 1024;
 
-const BOM: &str = "\u{feff}";
+pub(crate) const BOM: &str = "\u{feff}";
 
 /// How the lines of a file end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

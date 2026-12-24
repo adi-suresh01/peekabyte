@@ -4,9 +4,9 @@ use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer, NSTextView,
+    NSApplication, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer, NSTextView,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, NSString};
 
@@ -33,6 +33,13 @@ define_class!(
             if let (Some(link), Some(handler)) = (link.downcast_ref::<NSString>(), &*self.ivars().on_link.borrow()) {
                 handler(&link.to_string());
             }
+        }
+
+        /// Escape.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel(&self, _: Option<&AnyObject>) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            unsafe { app.sendAction_to_from(sel!(putFindAway:), None, Some(self)) };
         }
 
         /// Lays the whole page out again when the width changes, and keeps the

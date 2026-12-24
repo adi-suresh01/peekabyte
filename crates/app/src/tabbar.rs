@@ -274,7 +274,7 @@ pub fn draw_text(text: &str, x: f64, middle: f64, size: f64, italic: bool, c: Rg
     x + measured.width
 }
 
-fn text_width(text: &str, size: f64, italic: bool) -> f64 {
+pub fn text_width(text: &str, size: f64, italic: bool) -> f64 {
     let attributes = text_attributes(size, italic, theme().text);
     unsafe { NSString::from_str(text).sizeWithAttributes(Some(&attributes)) }.width
 }

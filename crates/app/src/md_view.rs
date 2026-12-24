@@ -141,6 +141,26 @@ impl MdView {
         scroll_to_char(&self.page, b.text.location + scale(inside, b.src.len(), b.text.length.saturating_sub(1)));
     }
 
+    /// Which of the `marks` on the page belongs to a match in its source. `places`
+    /// are all matches in the source, in bytes. Not every one of them is on the
+    /// page, which does not show the addresses of links, for example.
+    pub fn match_at(&self, places: &[usize], index: usize, marks: &[(u32, u32)]) -> Option<usize> {
+        let shown = self.shown.borrow();
+        let at = shown.blocks.partition_point(|b| b.src.start <= places[index]).checked_sub(1)?;
+        let block = &shown.blocks[at];
+        let range_of = |from: usize, to: usize| marks.partition_point(|m| (m.0 as usize) < from)..marks.partition_point(|m| (m.0 as usize) < to);
+        let on_page = range_of(block.text.location, block.text.location + block.text.length);
+        let in_source: Vec<_> = (0..places.len()).filter(|i| block.src.contains(&places[*i])).collect();
+        if on_page.is_empty() {
+            // Not shown at all, so go to the nearest one after it.
+            return (on_page.start < marks.len()).then_some(on_page.start);
+        }
+        let nth = in_source.iter().position(|i| *i == index).unwrap_or(0);
+        // One to one if all of them are shown, or else counted by how far along.
+        let nth = if in_source.len() == on_page.len() { nth } else { nearest(block, places[index], &marks[on_page.clone()]) };
+        Some(on_page.start + nth.min(on_page.len() - 1))
+    }
+
     /// Scrolls to a heading or footnote by its link name.
     pub fn scroll_to_name(&self, name: &str) {
         let anchors = &self.shown.borrow().anchors;
@@ -203,6 +223,12 @@ impl MdView {
         }
         panic!("the page has only {seen} links");
     }
+}
+
+/// The mark that is as far along the block as `place` is in its source.
+fn nearest(block: &crate::render::BlockPlace, place: usize, marks: &[(u32, u32)]) -> usize {
+    let guess = block.text.location + scale(place.saturating_sub(block.src.start), block.src.len(), block.text.length);
+    (0..marks.len()).min_by_key(|i| (marks[*i].0 as usize).abs_diff(guess)).unwrap_or(0)
 }
 
 /// `n` out of `from`, as a share of `to`.

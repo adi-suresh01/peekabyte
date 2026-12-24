@@ -331,11 +331,14 @@ impl Sidebar {
         let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
         let top = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin;
         let heading = label(mtm, "EXPLORER", NSFont::systemFontOfSize(11.0));
-        heading.setFrame(rect(20.0, height - 26.0, WIDTH - 54.0, 15.0));
+        heading.setFrame(rect(20.0, height - 26.0, WIDTH - 80.0, 15.0));
         heading.setAutoresizingMask(top);
         let plus = icon_button(mtm, ns_string!("plus"), ns_string!("Open Folder or File (\u{2318}O)"), sel!(openFolder:));
         plus.setFrame(rect(WIDTH - 30.0, height - 28.0, 22.0, 22.0));
         plus.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
+        let search = icon_button(mtm, ns_string!("magnifyingglass"), ns_string!("Search in All Files (\u{21e7}\u{2318}F)"), sel!(findInFolder:));
+        search.setFrame(rect(WIDTH - 56.0, height - 28.0, 22.0, 22.0));
+        search.setAutoresizingMask(plus.autoresizingMask());
         let title = label(mtm, "", NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold }));
         title.setFrame(rect(20.0, height - HEADER + 4.0, WIDTH - 24.0, 15.0));
         title.setAutoresizingMask(top);
@@ -370,6 +373,7 @@ impl Sidebar {
         view.addSubview(&scroll);
         view.addSubview(&heading);
         view.addSubview(&plus);
+        view.addSubview(&search);
         view.addSubview(&title);
         let state = self.ivars();
         let _ = (state.outline.set(outline), state.title.set(title), state.view.set(view));
@@ -721,8 +725,9 @@ impl Sidebar {
     /// Every row: two spaces for each level, then `>` or `v` for folders.
     #[cfg(feature = "drive")]
     pub fn click_plus(&self) {
-        let button = self.view().subviews().iter().find_map(|v| v.downcast::<NSButton>().ok());
-        unsafe { button.expect("the sidebar has one button").performClick(None) };
+        let mut buttons = self.view().subviews().iter().filter_map(|v| v.downcast::<NSButton>().ok()).collect::<Vec<_>>().into_iter();
+        let plus = buttons.find(|b| b.action() == Some(sel!(openFolder:)));
+        unsafe { plus.expect("the sidebar has a plus button").performClick(None) };
     }
 
     #[cfg(feature = "drive")]
@@ -776,7 +781,7 @@ define_class!(
     #[unsafe(super(NSTableRowView))]
     #[thread_kind = MainThreadOnly]
     #[name = "WispRow"]
-    struct Row;
+    pub struct Row;
 
     impl Row {
         #[unsafe(method(drawSelectionInRect:))]
@@ -793,7 +798,7 @@ fn changed_node(notification: &NSNotification) -> Option<Retained<Node>> {
     info.objectForKey(ns_string!("NSObject"))?.downcast::<Node>().ok()
 }
 
-fn label(mtm: MainThreadMarker, text: &str, font: Retained<NSFont>) -> Retained<NSTextField> {
+pub fn label(mtm: MainThreadMarker, text: &str, font: Retained<NSFont>) -> Retained<NSTextField> {
     let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     label.setFont(Some(&font));
     let text_color: Retained<NSColor> = color(theme().text);

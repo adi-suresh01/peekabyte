@@ -8,6 +8,7 @@ mod editor;
 mod drive;
 mod files;
 mod find_bar;
+mod gutter;
 mod image_view;
 mod images;
 mod layout;
@@ -17,6 +18,7 @@ mod menu;
 mod page;
 mod quickopen_panel;
 mod render;
+mod search_pane;
 mod sidebar;
 mod support;
 mod tabbar;
@@ -178,6 +180,19 @@ define_class!(
         #[unsafe(method(replaceInFile:))]
         fn replace_in_file(&self, _: Option<&AnyObject>) {
             self.with_front(|w| w.find(true));
+        }
+
+        #[unsafe(method(findInFolder:))]
+        fn find_in_folder(&self, _: Option<&AnyObject>) {
+            self.with_front(Window::search_folder);
+        }
+
+        #[unsafe(method(putFindAway:))]
+        fn put_find_away(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| {
+                w.close_find();
+                w.unmark();
+            });
         }
 
         #[unsafe(method(findNext:))]

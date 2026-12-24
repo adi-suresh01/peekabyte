@@ -44,6 +44,8 @@ pub fn install(mtm: MainThreadMarker) {
             item(mtm, "Find Next", sel!(findNext:), "g", COMMAND),
             item(mtm, "Find Previous", sel!(findPrevious:), "g", COMMAND | SHIFT),
             item(mtm, "Replace\u{2026}", sel!(replaceInFile:), "f", COMMAND | OPTION),
+            separator(mtm),
+            item(mtm, "Search in All Files\u{2026}", sel!(findInFolder:), "f", COMMAND | SHIFT),
         ]),
         ("View", vec![
             item(mtm, "Edit or Preview Markdown", sel!(toggleRaw:), "v", COMMAND | SHIFT),

@@ -24,6 +24,16 @@ impl Finder {
         if self.query.is_ascii() { self.ascii(text.as_bytes(), limit) } else { self.any(text, limit) }
     }
 
+    /// Quickly rules out most texts, before anything is known about them.
+    pub fn may_be_in(&self, bytes: &[u8]) -> bool {
+        !self.query.is_ascii() || !self.ascii(bytes, 1).is_empty()
+    }
+
+    /// The most bytes a match can have, if `may_be_in` can tell.
+    pub fn longest(&self) -> usize {
+        self.query.len()
+    }
+
     /// Jumps from one appearance of the query's rarest letter to the next.
     fn ascii(&self, text: &[u8], limit: usize) -> Vec<Range<usize>> {
         let query = self.query.as_bytes();
@@ -46,20 +56,22 @@ impl Finder {
         found
     }
 
+    /// The same for a query with other letters than the English ones.
     fn any(&self, text: &str, limit: usize) -> Vec<Range<usize>> {
-        let first = self.query.chars().next();
+        let Some(first) = self.query.chars().next() else { return Vec::new() };
         let mut found: Vec<Range<usize>> = Vec::new();
-        let mut end = 0;
-        for (start, c) in text.char_indices() {
-            if found.len() == limit {
-                break;
-            }
-            if start >= end
-                && c.to_lowercase().next() == first
-                && let Some(len) = self.length_at(&text[start..])
-            {
-                end = start + len;
-                found.push(start..end);
+        let mut at = 0;
+        while found.len() < limit {
+            // Most letters are English and can be told apart by one byte.
+            let may_start = |b: &u8| if b.is_ascii() { b.eq_ignore_ascii_case(&(first as u8)) && first.is_ascii() } else { text_starts(*b) };
+            let Some(skip) = text.as_bytes()[at..].iter().position(may_start) else { break };
+            at += skip;
+            match self.length_at(&text[at..]) {
+                Some(len) => {
+                    found.push(at..at + len);
+                    at += len;
+                }
+                None => at += text[at..].chars().next().map_or(1, char::len_utf8),
             }
         }
         found
@@ -81,6 +93,11 @@ impl Finder {
         }
         wanted.as_str().is_empty().then_some(text.len())
     }
+}
+
+/// Whether a byte is the first of a letter that has several.
+fn text_starts(byte: u8) -> bool {
+    byte >= 0xC0
 }
 
 /// Roughly how often a letter appears. Only the order matters.

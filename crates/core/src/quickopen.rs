@@ -11,17 +11,21 @@ pub const MAX_FILES: usize = 200_000;
 /// Folders full of files that nobody opens by hand.
 const HEAVY: &[&str] = &[".git", "node_modules", "target", ".venv", "venv", "__pycache__", ".build", "DerivedData"];
 
+/// Goes through everything under `root` except what git ignores.
+pub(crate) fn walk(root: &Path) -> WalkBuilder {
+    let mut walk = WalkBuilder::new(root);
+    walk.hidden(false)
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(|e| !e.file_name().to_str().is_some_and(|n| HEAVY.contains(&n) || n == ".DS_Store"));
+    walk
+}
+
 /// Lists the files under `root`, relative to it, without those that git
 /// ignores. Ends early, with nothing, once `stop` is set.
 pub fn list_files(root: &Path, stop: &AtomicBool) -> Vec<String> {
-    let walk = WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .follow_links(false)
-        .filter_entry(|e| !e.file_name().to_str().is_some_and(|n| HEAVY.contains(&n) || n == ".DS_Store"))
-        .build();
     let mut files = Vec::new();
-    for entry in walk.flatten() {
+    for entry in walk(root).build().flatten() {
         if stop.load(Ordering::Relaxed) {
             return Vec::new();
         }

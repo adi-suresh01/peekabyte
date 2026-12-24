@@ -1162,3 +1162,206 @@ fn changing_the_theme_loses_nothing() {
     assert_eq!(tree(&s), ["vdocs", "  b.md", "a.txt"]);
     assert!(s["chosen"].as_str().unwrap().ends_with("/a.txt"), "{}", s["chosen"]);
 }
+
+/// The line numbers on show, and which of them stands out.
+fn numbers(state: &Value) -> (Vec<u64>, u64) {
+    let shown = state["lines"]["shown"].as_array().unwrap_or(&Vec::new()).iter().map(|n| n.as_u64().unwrap()).collect();
+    (shown, state["lines"]["active"].as_u64().unwrap_or(0))
+}
+
+#[test]
+fn raw_text_has_line_numbers() {
+    let folder = Folder::new(&[("a.rs", "fn a() {\n}\n\nfn b() {}\n"), ("b.md", "# Title\n\ntext"), ("empty.txt", "")]);
+    // The empty line after the last line break counts, as in VS Code.
+    assert_eq!(numbers(&folder.drive("open a.rs")), (vec![1, 2, 3, 4, 5], 1));
+    assert_eq!(numbers(&folder.drive("open a.rs\ncursor 11")), (vec![1, 2, 3, 4, 5], 3));
+    assert_eq!(numbers(&folder.drive("open empty.txt")), (vec![1], 1));
+    // A rendered page has none, its raw text does.
+    assert_eq!(numbers(&folder.drive("open b.md")), (vec![], 0));
+    assert_eq!(numbers(&folder.drive("open b.md\ntoggle")), (vec![1, 2, 3], 1));
+}
+
+#[test]
+fn line_numbers_follow_typing_and_scrolling() {
+    let folder = Folder::new(&[("a.txt", "one\ntwo\n"), ("long.txt", &"line\n".repeat(20_000)), ("huge.txt", &"another line\n".repeat(60_000))]);
+    assert_eq!(numbers(&folder.drive("open a.txt\ncursor 3\ntype \\nnew")), (vec![1, 2, 3, 4], 2));
+    assert_eq!(numbers(&folder.drive("open a.txt\ncursor 3\ntype \\nnew\nundo\nundo\nundo\nundo")).0, [1, 2, 3]);
+    assert_eq!(numbers(&folder.drive("open a.txt\nselect 0 8\npaste x")).0, [1]);
+    for (name, width) in [("long.txt", 5), ("huge.txt", 13)] {
+        let s = folder.drive(&format!("open {name}\nscroll-to {}", 10_000 * width));
+        let (shown, _) = numbers(&s);
+        // The line scrolled to is the 10,001st.
+        assert!(shown[0].abs_diff(10_001) <= 1 && shown.len() > 20, "{name}: {shown:?}");
+        assert!(shown.windows(2).all(|w| w[1] == w[0] + 1), "{name}: {shown:?}");
+    }
+}
+
+#[test]
+fn a_wrapped_line_has_one_number_and_every_number_its_line() {
+    let text = format!("short\n{}\nlast", "many words ".repeat(60));
+    let folder = Folder::new(&[("a.txt", &text), ("wide.rs", &format!("a\n{}\nb", "x".repeat(5000)))]);
+    for zoom in ["", "\nzoom in\nzoom in\nzoom in"] {
+        let s = folder.drive(&format!("resize 900 700\nopen a.txt{zoom}"));
+        assert_eq!(numbers(&s).0, [1, 2, 3]);
+        // Each number is level with the first row of its line.
+        assert_eq!(s["lines"]["tops"], s["lines"]["text_tops"], "{}", s["lines"]);
+        let tops = s["lines"]["tops"].as_array().unwrap();
+        let gap = |i: usize| tops[i + 1].as_f64().unwrap() - tops[i].as_f64().unwrap();
+        assert!(gap(1) > 3.0 * gap(0), "{tops:?}");
+    }
+    // They stay in place while a long line scrolls sideways.
+    let s = folder.drive("open wide.rs\nselect 3000 1\nfind\nfind-type b\nselect 4000 5\nshow-selection");
+    assert!(s["lines"]["scrolled_right"].as_f64().unwrap() > 1000.0, "{}", s["lines"]);
+    assert_eq!((s["lines"]["left"].as_f64(), numbers(&s).0), (Some(0.0), vec![1, 2, 3]));
+}
+
+#[test]
+fn line_numbers_make_room_for_themselves() {
+    let width = |lines: usize| {
+        let s = drive(&[("a.txt", &"x\n".repeat(lines))], "open a.txt");
+        s["lines"]["width"].as_f64().unwrap()
+    };
+    assert_eq!(width(5), width(500));
+    assert!(width(20_000) > width(500));
+    // Also while typing.
+    let s = drive(&[("a.txt", &"x\n".repeat(9_998))], "open a.txt\ntype \\n\\n\\n");
+    assert_eq!(s["lines"]["width"].as_f64().unwrap(), width(20_000));
+}
+
+fn library() -> Folder {
+    let filler = long("other");
+    Folder::new(&[
+        ("a.md", &format!("# Harbor\n\n{filler}The [harbor](harbor.md) is *here*. A harbor.\n\n{filler}")),
+        ("docs/b.rs", &format!("{}    let harbor = 1;\n{}", "// line\n".repeat(300), "// line\n".repeat(300))),
+        ("docs/c.txt", "nothing"),
+        ("z.txt", "HARBOR"),
+    ])
+}
+
+fn results(state: &Value) -> Vec<&str> {
+    state["search"]["rows"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect()
+}
+
+#[test]
+fn searching_the_folder_lists_every_match_by_file() {
+    let s = library().drive("folder .\nsearch-folder\nsearch-type harbor\nwait-search");
+    assert_eq!(results(&s), [
+        "v a.md  4", "  # [Harbor]", "  The [[harbor]](harbor.md) is *here*. A harbor.", "  The [harbor]([harbor].md) is *here*. A harbor.",
+        "  \u{2026}he [harbor](harbor.md) is *here*. A [harbor].", "v b.rs docs 1", "  let [harbor] = 1;", "v z.txt  1", "  [HARBOR]",
+    ]);
+    assert_eq!((s["search"]["status"].as_str(), s["focus"].as_str()), (Some("6 results in 3 files"), Some("search")));
+    let s = library().drive("folder .\nsearch-folder\nsearch-type nowhere\nwait-search");
+    assert_eq!((s["search"]["status"].as_str(), results(&s).len()), (Some("No results"), 0));
+    let s = library().drive("folder .\nsearch-folder\nsearch-type harbor\nwait-search\nsearch-type \nwait-search");
+    assert_eq!((s["search"]["status"].as_str(), results(&s).len()), (Some(""), 0));
+}
+
+#[test]
+fn a_result_opens_its_file_at_the_match() {
+    let folder = library();
+    let start = "folder .\nsearch-folder\nsearch-type harbor\nwait-search";
+    // Raw text: the third match of the list is the first in this file.
+    let s = folder.drive(&format!("{start}\nsearch-click 6"));
+    assert_eq!((names(&s), s["tabs"][0]["temporary"].as_bool()), (vec!["b.rs"], Some(true)));
+    assert_eq!((s["find"]["current"].as_u64(), s["find"]["on_screen"].as_bool(), s["find"]["marked"].as_bool()), (Some(1), Some(true), Some(true)), "{}", s["find"]);
+    assert!(numbers(&s).0.contains(&301), "{}", s["lines"]);
+    // The keyboard stays with the list, so that the next one is a key away.
+    assert_eq!(s["focus"], "search");
+    assert_eq!(folder.drive(&format!("{start}\nsearch-double-click 6"))["tabs"][0]["temporary"], false);
+    // A page: the address of the link is not on it, so its three matches are
+    // the title, the link and the last word.
+    for (row, at) in [(1, 1), (2, 2), (4, 3)] {
+        let s = folder.drive(&format!("{start}\nsearch-click {row}"));
+        assert_eq!((s["find"]["current"].as_u64(), s["find"]["total"].as_u64(), s["find"]["on_screen"].as_bool()), (Some(at), Some(3), Some(true)), "row {row}: {}", s["find"]);
+    }
+    // From one result to another in the same file.
+    let s = folder.drive(&format!("{start}\nsearch-click 4\nsearch-click 1"));
+    assert_eq!((s["find"]["current"].as_u64(), s["scroll"].as_f64()), (Some(1), Some(0.0)));
+}
+
+#[test]
+fn the_keyboard_walks_through_the_results() {
+    let folder = library();
+    let start = "folder .\nsearch-folder\nsearch-type harbor\nwait-search";
+    let chosen = |keys: &str| folder.drive(&format!("{start}{keys}"))["search"]["chosen"].as_i64().unwrap();
+    // Only matches are stops, not the names of files.
+    assert_eq!(chosen(""), -1);
+    assert_eq!(chosen("\nsearch-key down"), 1);
+    assert_eq!(chosen(&"\nsearch-key down".repeat(5)), 6);
+    assert_eq!(chosen("\nsearch-key up"), 8);
+    assert_eq!(names(&folder.drive(&format!("{start}\nsearch-key return"))), ["a.md"]);
+    assert_eq!(names(&folder.drive(&format!("{start}\nsearch-key up\nsearch-key return"))), ["z.txt"]);
+    // A folded file is passed over.
+    let s = folder.drive(&format!("{start}\nsearch-click 0\nsearch-key down"));
+    assert_eq!((results(&s)[..3].to_vec(), s["search"]["chosen"].as_i64()), (vec!["> a.md  4", "v b.rs docs 1", "  let [harbor] = 1;"], Some(2)));
+    let s = folder.drive(&format!("{start}\nsearch-key escape"));
+    assert_eq!((s["search"]["open"].as_bool(), s["focus"].as_str(), tree(&s).len()), (Some(false), Some("page"), 3));
+}
+
+#[test]
+fn the_last_query_wins_and_is_remembered() {
+    let folder = library();
+    let s = folder.drive("folder .\nsearch-folder\nsearch-type h && search-type ha && search-type nothing\nwait-search\nwait 200");
+    assert_eq!(results(&s), ["v c.txt docs 1", "  [nothing]"]);
+    let s = folder.drive("folder .\nsearch-folder\nsearch-type nothing\nwait-search\nsearch-key escape\nsearch-folder\nwait-search");
+    assert_eq!((s["search"]["query"].as_str(), results(&s).len()), (Some("nothing"), 2));
+    // What is selected in the text is what to look for.
+    let s = folder.drive("folder .\nopen z.txt\nselect 0 4\nsearch-folder\nwait-search");
+    assert_eq!((s["search"]["query"].as_str(), s["search"]["status"].as_str()), (Some("HARB"), Some("6 results in 3 files")));
+}
+
+#[test]
+fn search_has_a_button_and_the_explorer_comes_back() {
+    let folder = library();
+    let s = folder.drive("folder .\nclick-search-button");
+    assert_eq!((s["search"]["open"].as_bool(), s["focus"].as_str()), (Some(true), Some("search")));
+    let s = folder.drive("folder .\nclick-search-button\nclick-explorer-button");
+    assert_eq!((s["search"]["open"].as_bool(), tree(&s).len()), (Some(false), 3));
+    // Also when the sidebar is hidden.
+    let s = folder.drive("folder .\nsidebar\nsearch-folder");
+    assert!(s["sidebar_width"].as_f64().unwrap() > 100.0);
+    // Without a folder there is nothing to search.
+    let s = folder.drive("search-folder");
+    assert_eq!((s["search"]["open"].as_bool(), s["notice"].as_str()), (Some(false), Some("Open a folder to search in it")));
+    // Another folder has other results.
+    assert_eq!(folder.drive("folder .\nsearch-folder\nfolder docs")["search"]["open"], false);
+}
+
+#[test]
+fn search_sees_unsaved_edits() {
+    let folder = Folder::new(&[("a.txt", "one\ntwo\n"), ("b.txt", "three")]);
+    let s = folder.drive("folder .\nopen a.txt\ntype fresh \nsearch-folder\nsearch-type fresh\nwait-search\nsearch-click 1");
+    assert_eq!((results(&s), s["find"]["current"].as_u64()), (vec!["v a.txt  1", "  [fresh] one"], Some(1)));
+    // Typing on takes the marks away.
+    let s = folder.drive("folder .\nopen a.txt\nsearch-folder\nsearch-type two\nwait-search\nsearch-click 1\ntype x");
+    assert_eq!(s["find"]["total"], 0);
+}
+
+#[test]
+fn a_result_that_is_gone_does_no_harm() {
+    let folder = library();
+    let start = "folder .\nsearch-folder\nsearch-type harbor\nwait-search";
+    let s = folder.drive(&format!("{start}\ndelete z.txt\nsearch-click 8"));
+    assert!(s["notice"].as_str().unwrap().starts_with("Not found"), "{}", s["notice"]);
+    folder.drive(&format!("{start}\nwrite docs/b.rs é\nsearch-click 6"));
+    let s = folder.drive(&format!("{start}\nwrite a.md é harbor\nsearch-click 4\nzoom in\ntheme light"));
+    assert_eq!(s["find"]["current"], 1);
+}
+
+#[test]
+fn far_too_many_results_are_cut() {
+    let folder = Folder::new(&[("a.txt", &"e\n".repeat(12_000)), ("b.txt", "e")]);
+    let s = folder.drive("folder .\nsearch-folder\nsearch-type e\nwait-search");
+    assert_eq!(s["search"]["status"], "More than 10000 results. Only the first are shown.");
+}
+
+#[test]
+fn escape_in_the_text_puts_find_away() {
+    let folder = library();
+    for file in ["a.md", "z.txt"] {
+        let s = folder.drive(&format!("open {file}\nfind\nfind-type harbor\nfocus-content\npress-escape"));
+        assert_eq!((s["find"]["open"].as_bool(), s["find"]["total"].as_u64()), (Some(false), Some(0)), "{file}");
+    }
+    let s = folder.drive("folder .\nsearch-folder\nsearch-type harbor\nwait-search\nsearch-click 1\nfocus-content\npress-escape");
+    assert_eq!((s["find"]["total"].as_u64(), s["search"]["open"].as_bool()), (Some(0), Some(true)));
+}

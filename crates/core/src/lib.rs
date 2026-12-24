@@ -11,6 +11,7 @@ mod html;
 pub mod markdown;
 pub mod quickopen;
 pub mod recovery;
+pub mod search;
 pub mod session;
 pub mod svg;
 pub mod tabs;

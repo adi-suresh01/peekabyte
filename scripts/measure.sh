@@ -5,7 +5,8 @@
 #   scripts/measure.sh ten              9 more files open as tabs, limit +10MB
 #   scripts/measure.sh churn            20 files opened and closed, limit +10MB
 #   scripts/measure.sh image            a 6000x4000 image opened, zoomed and closed
-#   scripts/measure.sh speed            launch, and opening a long and a huge file
+#   scripts/measure.sh search           10,000 results, then closed again, limit +10MB
+#   scripts/measure.sh speed            launch, opening files, and finding text
 #   RUNS=3 scripts/measure.sh one ten   repeat; everything runs side by side
 #
 # Run speed on its own, because other work slows it down.
@@ -125,6 +126,17 @@ wait 500
 close"
 }
 
+search() {
+  grow "search$1" "search #$1" <<< "search-folder
+search-type e
+wait-search
+search-key down
+search-key return
+wait 500
+search-key escape
+close"
+}
+
 # repeat COUNT: typical.md over and over, each copy with its own words.
 repeat() {
   for i in $(seq "$1"); do sed "s/Harbor/Harbor$i/g" fixtures/typical.md; echo; done
@@ -140,8 +152,19 @@ state $tmp/$name.typical
 open $tmp/$name-long.md
 state $tmp/$name.long
 open $tmp/$name-huge.md
-state $tmp/$name.huge"
-  await "$tmp/$name.huge" "$name"
+state $tmp/$name.huge
+find
+find-type service
+state $tmp/$name.page
+toggle
+find-type e
+state $tmp/$name.raw
+folder .
+search-folder
+search-type memory
+wait-search
+state $tmp/$name.folder"
+  await "$tmp/$name.folder" "$name"
   while read -r file key limit; do
     value=$(grep -oE "\"$key\":[0-9.]+" "$tmp/$name.$file" | cut -d: -f2)
     if awk -v v="$value" -v l="$limit" 'BEGIN { exit !(v != "" && v <= l) }'; then
@@ -151,7 +174,10 @@ state $tmp/$name.huge"
     fi
   done <<< "typical launch_ms 500
 long open_ms 100
-huge open_ms 1000"
+huge open_ms 1000
+page find_ms 50
+raw find_ms 50
+folder find_ms 200"
   ls -l "$tmp/$name-long.md" "$tmp/$name-huge.md" | awk '{ printf "  %s is %d KB\n", $NF, $5 / 1024 }' | sed "s|$tmp/$name-||"
   return "$failed"
 }

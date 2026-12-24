@@ -8,19 +8,21 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBaselineOffsetAttributeName, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
+    NSApplication, NSAutoresizingMaskOptions, NSBaselineOffsetAttributeName, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSSelectionAffinity,
     NSTextContainer, NSTextInputTraitType, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextView, NSView,
+    NSTextView, NSView, NSViewBoundsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSAttributedString, NSAttributedStringKey, NSDictionary, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject,
+    NSObjectNSDelayedPerforming, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer, NSValue,
 };
 use wisp_core::files::Eol;
 use wisp_core::highlight::{TokenKind, highlight};
 use wisp_core::text::{Edit, byte_offset, indent_unit, utf16_len};
 use wisp_core::theme::theme;
 
+use crate::gutter::Gutter;
 use crate::layout::TextLayout;
 use crate::page::{scroll_to_char, top_char};
 use crate::render::{color, token_color};
@@ -70,6 +72,7 @@ pub struct State {
     /// Start, length and kind of each colored piece, in UTF-16 units.
     tokens: RefCell<Vec<(u32, u32, TokenKind)>>,
     color_timer: RefCell<Option<Retained<NSTimer>>>,
+    gutter: OnceCell<Retained<Gutter>>,
 }
 
 define_class!(
@@ -85,16 +88,19 @@ define_class!(
         #[unsafe(method(textStorage:didProcessEditing:range:changeInLength:))]
         fn changed(&self, storage: &NSTextStorage, what: NSTextStorageEditActions, range: NSRange, delta: isize) {
             let state = self.ivars();
-            if state.is_loading.get() || !what.contains(NSTextStorageEditActions::EditedCharacters) {
+            if !what.contains(NSTextStorageEditActions::EditedCharacters) {
                 return;
             }
-            self.send(EditorEvent::Typed(Typed {
-                at: range.location,
-                removed: range.length.saturating_add_signed(-delta),
-                inserted: storage.string().substringWithRange(range).to_string(),
-                composing: state.is_composing.get(),
-            }));
-            self.color_soon();
+            let (at, removed) = (range.location, range.length.saturating_add_signed(-delta));
+            let inserted = storage.string().substringWithRange(range).to_string();
+            if state.gutter.get().is_some_and(|g| g.change(at, removed, &inserted)) {
+                // The text can't be laid out again while it is changing.
+                self.place_soon();
+            }
+            if !state.is_loading.get() {
+                self.send(EditorEvent::Typed(Typed { at, removed, inserted, composing: state.is_composing.get() }));
+                self.color_soon();
+            }
         }
     }
 
@@ -121,6 +127,13 @@ define_class!(
             let before = text.substringWithRange(NSRange::new(line.location, caret - line.location)).to_string();
             let indent: String = before.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
             self.insert(&format!("\n{indent}"));
+        }
+
+        /// Escape.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel(&self, _: Option<&AnyObject>) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            unsafe { app.sendAction_to_from(sel!(putFindAway:), None, Some(self)) };
         }
 
         #[unsafe(method(insertTab:))]
@@ -169,13 +182,31 @@ define_class!(
         fn set_frame_size(&self, size: NSSize) {
             let () = unsafe { msg_send![super(self), setFrameSize: size] };
             self.color_soon();
+            self.number_lines();
         }
 
-        /// Colors what comes into view while scrolling.
-        #[unsafe(method(scrollWheel:))]
-        fn scroll_wheel(&self, event: &NSEvent) {
-            let () = unsafe { msg_send![super(self), scrollWheel: event] };
+        #[unsafe(method(setSelectedRanges:affinity:stillSelecting:))]
+        fn select(&self, ranges: &NSArray<NSValue>, affinity: NSSelectionAffinity, still: bool) {
+            let () = unsafe { msg_send![super(self), setSelectedRanges: ranges, affinity: affinity, stillSelecting: still] };
+            self.number_lines();
+        }
+
+        /// Otherwise macOS scrolls the text ahead of its line numbers.
+        #[unsafe(method(isCompatibleWithResponsiveScrolling))]
+        fn scrolls_ahead() -> bool {
+            false
+        }
+
+        /// Colors and numbers what comes into view.
+        #[unsafe(method(scrolled:))]
+        fn scrolled(&self, _: &NSNotification) {
             self.color_visible();
+            self.number_lines();
+        }
+
+        #[unsafe(method(placeParts))]
+        fn place_parts(&self) {
+            self.place();
         }
     }
 );
@@ -185,6 +216,30 @@ impl EditorView {
         if let Some(handler) = self.ivars().on_event.get() {
             handler(event);
         }
+    }
+
+    fn number_lines(&self) {
+        if let Some(gutter) = self.ivars().gutter.get() {
+            gutter.setNeedsDisplay(true);
+        }
+    }
+
+    fn place_soon(&self) {
+        unsafe { self.performSelector_withObject_afterDelay(sel!(placeParts), None, 0.0) };
+    }
+
+    /// Gives the line numbers the width they need, and the text the rest.
+    fn place(&self) {
+        let Some(gutter) = self.ivars().gutter.get() else { return };
+        let (Some(scroll), Some(all)) = (self.enclosingScrollView(), unsafe { gutter.superview() }) else { return };
+        let (size, width) = (all.bounds().size, gutter.width());
+        gutter.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, size.height)));
+        scroll.setFrame(NSRect::new(NSPoint::new(width, 0.0), NSSize::new((size.width - width).max(0.0), size.height)));
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn line_state(&self) -> serde_json::Value {
+        self.ivars().gutter.get().expect("made with the text").state()
     }
 
     /// Inserts text as if it was typed.
@@ -267,7 +322,8 @@ impl EditorView {
 }
 
 pub struct Editor {
-    scroll: Retained<NSScrollView>,
+    /// Holds the line numbers and the text.
+    all: Retained<NSView>,
     view: Retained<EditorView>,
     /// The text view does not keep its storage alive when built this way.
     storage: Retained<NSTextStorage>,
@@ -298,6 +354,7 @@ impl Editor {
             indent: Cell::new(indent_unit(text)),
             tokens: RefCell::default(),
             color_timer: RefCell::default(),
+            gutter: OnceCell::new(),
             setup,
         };
         let view = EditorView::alloc(mtm).set_ivars(state);
@@ -322,7 +379,7 @@ impl Editor {
         view.setInlinePredictionType(NSTextInputTraitType::No);
         view.setBackgroundColor(&color(theme().content_bg));
         view.setInsertionPointColor(Some(&color(theme().text)));
-        view.setTextContainerInset(NSSize::new(20.0, 8.0));
+        view.setTextContainerInset(NSSize::new(8.0, 8.0));
         view.setVerticallyResizable(true);
         view.setHorizontallyResizable(!setup.wraps);
         view.setMinSize(NSSize::new(0.0, frame.size.height));
@@ -334,6 +391,8 @@ impl Editor {
         let content = unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &attributes) };
         storage.setAttributedString(&content);
         storage.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+        let gutter = Gutter::new(mtm, text, &attributes);
+        gutter.follow(&view);
         let _ = view.ivars().attributes.set(attributes);
         view.setSelectedRange(NSRange::new(0, 0));
 
@@ -344,6 +403,23 @@ impl Editor {
         scroll.setAutohidesScrollers(!view.ivars().setup.wraps);
         scroll.setBackgroundColor(&color(theme().content_bg));
         scroll.setDocumentView(Some(&view));
+        let clip = scroll.contentView();
+        clip.setPostsBoundsChangedNotifications(true);
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &view,
+                sel!(scrolled:),
+                Some(NSViewBoundsDidChangeNotification),
+                Some(&clip),
+            );
+        }
+        let all = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        gutter.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        all.addSubview(&gutter);
+        all.addSubview(&scroll);
+        let _ = view.ivars().gutter.set(gutter);
+        view.place();
         if text.len() <= MAX_LAID_OUT {
             layout.ensureLayoutForTextContainer(&container);
         }
@@ -351,11 +427,11 @@ impl Editor {
         view.ivars().is_loading.set(false);
         view.find_colors();
         view.color_visible();
-        Self { scroll, view, storage, layout }
+        Self { all, view, storage, layout }
     }
 
     pub fn view(&self) -> &NSView {
-        &self.scroll
+        &self.all
     }
 
     pub fn layout(&self) -> &TextLayout {
@@ -393,14 +469,18 @@ impl Editor {
         if anchor == 0 {
             return;
         }
+        scroll_to_char(&self.view, self.char_at(anchor));
+        self.view.color_visible();
+    }
+
+    /// Where a place in bytes is, in UTF-16 units.
+    pub fn char_at(&self, place: usize) -> usize {
         let text = self.text();
-        let mut end = anchor.min(text.len());
+        let mut end = place.min(text.len());
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        let char = utf16_len(&text[..end]);
-        scroll_to_char(&self.view, char);
-        self.view.color_visible();
+        utf16_len(&text[..end])
     }
 
     pub fn text(&self) -> String {
@@ -414,6 +494,7 @@ impl Drop for Editor {
             timer.invalidate();
         }
         self.storage.setDelegate(None);
+        unsafe { NSObject::cancelPreviousPerformRequestsWithTarget(&self.view) };
     }
 }
 
@@ -436,7 +517,7 @@ fn text_attributes(zoom: f64) -> Retained<NSDictionary<NSAttributedStringKey, An
     paragraph.setMinimumLineHeight(height);
     paragraph.setMaximumLineHeight(height);
     // As wide as four spaces.
-    paragraph.setTabStops(Some(&objc2_foundation::NSArray::new()));
+    paragraph.setTabStops(Some(&NSArray::new()));
     paragraph.setDefaultTabInterval(4.0 * font.maximumAdvancement().width);
     let keys = unsafe {
         [NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName, NSBaselineOffsetAttributeName]

@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Weak;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSPasteboard, NSPasteboardTypeString, NSView,
+    NSApplication, NSBitmapImageFileType, NSButton, NSPasteboard, NSPasteboardTypeString, NSView,
 };
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_quartz_core::CALayer;
 use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
-use wisp_core::theme::{Appearance, Rgba, theme};
+use wisp_core::theme::{Appearance, theme};
 
 use crate::AppDelegate;
 use crate::image_view::ImageView;
@@ -26,13 +26,16 @@ pub struct Driver {
     pause_until: Option<PathBuf>,
     clipboard: Option<String>,
     image: Option<Weak<ImageView>>,
+    /// When the last search began, and how long finding took.
+    searched: Option<Instant>,
+    find_time: Duration,
 }
 
 pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("WISP_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("WISP_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -134,7 +137,11 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         }
         "find" => window.find(false),
         "find-replace" => window.find(true),
-        "find-type" => window.find_bar().type_query(arg),
+        "find-type" => {
+            let started = Instant::now();
+            window.find_bar().type_query(arg);
+            set(&|d| d.find_time = started.elapsed());
+        }
         "replace-with" => window.find_bar().type_replacement(arg),
         "find-next" => window.find_step(1),
         "find-click" => window.find_bar().click(arg),
@@ -147,6 +154,33 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             };
             window.find_bar().press(command, arg == "shift-return");
         }
+        "search-folder" => window.search_folder(),
+        "search-type" => {
+            set(&|d| d.searched = Some(Instant::now()));
+            window.search_pane().type_query(arg);
+        }
+        "wait-search" => {
+            if window.search_pane().is_searching() {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            } else {
+                set(&|d| d.find_time = d.searched.map_or(d.find_time, |t| t.elapsed()));
+            }
+        }
+        "search-click" | "search-double-click" => {
+            window.search_pane().click_row(arg.parse().expect("takes a row"), command == "search-click");
+        }
+        "search-key" => window.search_pane().press(match arg {
+            "up" => sel!(moveUp:),
+            "down" => sel!(moveDown:),
+            "escape" => sel!(cancelOperation:),
+            _ => sel!(insertNewline:),
+        }),
+        "click-search-button" => click_button(window.sidebar().view(), sel!(findInFolder:)),
+        "click-explorer-button" => click_button(&window.search_pane(), sel!(focusFileList:)),
+        "focus-content" => window.focus_content(),
+        // Through the window, as from the keyboard.
+        "press-escape" => window.press("\u{1b}", 53),
+        "show-selection" => window.with_editor(|e| e.scrollRangeToVisible(e.selectedRange())),
         "select" => {
             let (at, len) = arg.split_once(' ').expect("takes a place and a length");
             let range = NSRange::new(at.parse().expect("a number"), len.parse().expect("a number"));
@@ -282,8 +316,8 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let (width, pixels) = window.frame_view().and_then(|v| pixels(&v)).unwrap_or_default();
             // A line across the middle of the window.
             let row = if width > 0 { &pixels[pixels.len() / width / 2 * width..][..width] } else { &[] };
-            let Rgba(r, g, b, a) = theme().find_match;
-            state["find"]["marked"] = pixels.contains(&u32::from_le_bytes([r, g, b, a])).into();
+            let mark = theme().find_match;
+            state["find"]["marked"] = pixels.contains(&u32::from_le_bytes([mark.0, mark.1, mark.2, mark.3])).into();
             state["lines_across"] = (1..row.len()).filter(|x| row[*x] != row[x - 1]).collect();
             // Near the left and right edge, clear of the scroll bar.
             let hex = |x: usize| row.get(x).map(|p| p.to_le_bytes()).map(|[r, g, b, _]| format!("{r:02x}{g:02x}{b:02x}"));
@@ -294,6 +328,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 let dirty = tabs.iter().any(|t| t["dirty"] == true);
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
+            state["find_ms"] = app.ivars().driver.borrow().as_ref().map(|d| d.find_time.as_millis() as u64).into();
             state["launch_ms"] = app.ivars().first_shown.get().map(|t| t.as_millis() as u64).into();
             // Written under another name first, so a waiting script never reads half a file.
             let partial = format!("{arg}.partial");
@@ -303,6 +338,12 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "quit" => NSApplication::sharedApplication(app.mtm()).terminate(None),
         other => panic!("unknown driver command: {other}"),
     }
+}
+
+fn click_button(view: &NSView, action: Sel) {
+    let buttons: Vec<_> = view.subviews().iter().filter_map(|v| v.downcast::<NSButton>().ok()).collect();
+    let button = buttons.iter().find(|b| b.action() == Some(action)).expect("there is such a button");
+    unsafe { button.performClick(None) };
 }
 
 /// The window draws itself, so no screen recording permission is needed.

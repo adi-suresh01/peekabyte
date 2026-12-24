@@ -1,6 +1,7 @@
 //! One window: sidebar on the left, content on the right.
 
 mod finding;
+mod searching;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -50,9 +51,11 @@ use crate::support::{self, session_changed};
 use crate::toast::Toast;
 use crate::watch::{Watcher, real_path};
 use finding::Finding;
+use searching::Searching;
 
 pub struct Window {
     finding: Finding,
+    searching: Searching,
     this: Weak<Window>,
     ns: Retained<NSWindow>,
     /// Shows and hides the sidebar.
@@ -151,6 +154,7 @@ impl Window {
 
         let window = Rc::new_cyclic(|this: &Weak<Self>| Self {
             finding: Finding::default(),
+            searching: Searching::default(),
             ns,
             hide_button: hide,
             bar,
@@ -398,6 +402,7 @@ impl Window {
 
     /// Shows a folder in the sidebar.
     pub fn set_folder(&self, path: &Path) {
+        self.close_search();
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         // `.` and `..` would end up in the title and in the paths of tabs.
         let path = path.canonicalize().unwrap_or(path);
@@ -434,6 +439,7 @@ impl Window {
     }
 
     pub fn focus_sidebar(&self) {
+        self.close_search();
         if !self.shows_sidebar() {
             self.toggle_sidebar();
         }
@@ -656,7 +662,7 @@ impl Window {
         }
     }
 
-    fn focus_content(&self) {
+    pub fn focus_content(&self) {
         match &*self.editor.borrow() {
             Some(editor) => self.ns.makeFirstResponder(Some(editor.text_view())),
             None => self.ns.makeFirstResponder(Some(self.md.page())),
@@ -694,6 +700,7 @@ impl Window {
         if is_new {
             self.update_labels();
         }
+        self.unmark();
         self.look_again();
         self.keep_soon();
     }
@@ -967,6 +974,7 @@ impl Window {
         self.sidebar.restyle();
         self.md.restyle();
         self.restyle_find();
+        self.restyle_search();
         self.bar.setNeedsDisplay(true);
         self.toast.hide();
         match self.shown_image() {
@@ -1110,6 +1118,16 @@ impl Window {
     }
 
     #[cfg(feature = "drive")]
+    pub fn press(&self, letters: &str, key: u16) {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        let letters = NSString::from_str(letters);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, self.ns.windowNumber(), None, &letters, &letters, false, key,
+        );
+        self.ns.sendEvent(&event.expect("a key"));
+    }
+
+    #[cfg(feature = "drive")]
     pub fn click_sidebar_button(&self) {
         let button = self.ns.titlebarAccessoryViewControllers().iter().find_map(|c| c.view().downcast::<NSButton>().ok());
         unsafe { button.expect("the title bar has a button").performClick(None) };
@@ -1170,6 +1188,8 @@ impl Window {
             "text_height": self.md.page().text_height(),
             "scroll": self.md.scroll_y(),
             "find": self.finding_state(),
+            "search": self.searching.pane.borrow().as_ref().map_or(serde_json::json!({ "open": false }), |p| p.state()),
+            "lines": self.editor.borrow().as_ref().map(|e| e.text_view().line_state()),
             "selected": selected.as_ref().map(|(_, text)| text),
             "selected_at": selected.as_ref().map(|(at, _)| at),
             "zoom": self.zoom.get(),
@@ -1195,6 +1215,8 @@ impl Window {
                 "editor"
             } else if self.finding.has_focus() {
                 "find"
+            } else if self.searching.pane.borrow().as_ref().is_some_and(|p| p.has_focus()) {
+                "search"
             } else if self.has_focus(&self.ns) {
                 "nothing"
             } else {
