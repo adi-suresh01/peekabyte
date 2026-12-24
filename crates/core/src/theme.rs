@@ -63,6 +63,8 @@ pub fn set_light(light: bool) -> bool {
 pub struct Theme {
     pub sidebar_bg: Rgba,
     pub content_bg: Rgba,
+    /// Behind the pages of a PDF.
+    pub paper: Rgba,
     pub text: Rgba,
     pub tab_active_text: Rgba,
     pub accent: Rgba,
@@ -114,6 +116,7 @@ pub struct CodeColors {
 pub static DARK_MODERN: Theme = Theme {
     sidebar_bg: rgb(0x181818),
     content_bg: rgb(0x1F1F1F),
+    paper: rgb(0xFFFFFF),
     text: rgb(0xCCCCCC),
     tab_active_text: rgb(0xFFFFFF),
     accent: rgb(0x0078D4),
@@ -159,6 +162,7 @@ pub static DARK_MODERN: Theme = Theme {
 pub static LIGHT_MODERN: Theme = Theme {
     sidebar_bg: rgb(0xF8F8F8),
     content_bg: rgb(0xFFFFFF),
+    paper: rgb(0xFFFFFF),
     text: rgb(0x3B3B3B),
     tab_active_text: rgb(0x3B3B3B),
     accent: rgb(0x005FB8),

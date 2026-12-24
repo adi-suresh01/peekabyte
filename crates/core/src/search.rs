@@ -98,7 +98,7 @@ pub fn search(
 fn read(path: &Path, finder: &Finder, bytes: &mut Vec<u8>) -> bool {
     bytes.clear();
     // Pictures and such are known by their name.
-    if matches!(classify(path, b"", false), FileKind::Image | FileKind::External) {
+    if matches!(classify(path, b"", false), FileKind::Image | FileKind::Pdf | FileKind::External) {
         return false;
     }
     let Ok(file) = File::open(path) else { return false };

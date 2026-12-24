@@ -424,8 +424,8 @@ fn links_to_files_open_as_tabs() {
 
 #[test]
 fn links_never_run_programs() {
-    let page = "[run](run.command) [tool](tool) [app](X.app) [gone](gone.md) [doc](a.pdf) [web](https://a.com) [js](javascript:x)";
-    let folder = Folder::new(&[("a.md", page), ("run.command", "#!/bin/sh\ntouch ran\n"), ("tool", "\0\0"), ("X.app/x", ""), ("a.pdf", "%PDF")]);
+    let page = "[run](run.command) [tool](tool) [app](X.app) [gone](gone.md) [doc](a.docx) [web](https://a.com) [js](javascript:x)";
+    let folder = Folder::new(&[("a.md", page), ("run.command", "#!/bin/sh\ntouch ran\n"), ("tool", "\0\0"), ("X.app/x", ""), ("a.docx", "PK")]);
     folder.make_executable("run.command");
     folder.make_executable("tool");
     let click = |n: usize| folder.drive(&format!("open a.md\nclick-link {n}\nwait 200"));
@@ -441,7 +441,7 @@ fn links_never_run_programs() {
     assert!(gone["notice"].as_str().unwrap().starts_with("Not found: "), "{gone}");
     assert_eq!(gone["tabs"].as_array().unwrap().len(), 1);
     // The test build records what it would have opened, and opens nothing.
-    assert!(click(4)["opened_outside"][0].as_str().unwrap().ends_with("a.pdf"));
+    assert!(click(4)["opened_outside"][0].as_str().unwrap().ends_with("a.docx"));
     assert_eq!(click(5)["opened_outside"][0], "https://a.com");
     assert_eq!(click(6)["opened_outside"].as_array().unwrap().len(), 0);
     assert!(!folder.path("ran").exists());
@@ -1000,9 +1000,9 @@ fn a_recovered_edit_is_shown_wherever_the_file_is() {
 
 #[test]
 fn a_document_that_leads_to_something_else_is_not_opened() {
-    let page = "[link](report.pdf) [real](real.pdf) [linked](linked.pdf) [notes](notes)";
-    let folder = Folder::new(&[("a.md", page), ("x/run.terminal", "<plist/>"), ("real.pdf", "%PDF"), ("notes.md", "n")]);
-    for (from, to) in [("report.pdf", "x/run.terminal"), ("linked.pdf", "real.pdf"), ("notes", "notes.md")] {
+    let page = "[link](report.docx) [real](real.docx) [linked](linked.docx) [notes](notes)";
+    let folder = Folder::new(&[("a.md", page), ("x/run.terminal", "<plist/>"), ("real.docx", "PK"), ("notes.md", "n")]);
+    for (from, to) in [("report.docx", "x/run.terminal"), ("linked.docx", "real.docx"), ("notes", "notes.md")] {
         std::os::unix::fs::symlink(to, folder.path(from)).unwrap();
     }
     let click = |n: usize| folder.drive(&format!("open a.md\nclick-link {n}"));
@@ -1010,7 +1010,7 @@ fn a_document_that_leads_to_something_else_is_not_opened() {
     assert_eq!((s["notice"].as_str(), s["opened_outside"].as_array().unwrap().len()), (Some("Wisp can't show this file"), 0));
     // macOS is given the file itself, never a link to it.
     for n in [1, 2] {
-        assert!(click(n)["opened_outside"][0].as_str().unwrap().ends_with("/real.pdf"));
+        assert!(click(n)["opened_outside"][0].as_str().unwrap().ends_with("/real.docx"));
     }
     assert_eq!(names(&click(3)), ["a.md", "notes"]);
 }
@@ -1364,4 +1364,128 @@ fn escape_in_the_text_puts_find_away() {
     }
     let s = folder.drive("folder .\nsearch-folder\nsearch-type harbor\nwait-search\nsearch-click 1\nfocus-content\npress-escape");
     assert_eq!((s["find"]["total"].as_u64(), s["search"]["open"].as_bool()), (Some(0), Some(true)));
+}
+
+/// A PDF with one page for each size, filled with its color. The last part goes
+/// into the description of the page.
+fn pdf(pages: &[(u32, u32, &str, &str)]) -> String {
+    let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
+    let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_owned(), format!("<</Type/Pages/Count {}/Kids[{kids}]>>", pages.len())];
+    for (i, (width, height, color, more)) in pages.iter().enumerate() {
+        let look = format!("{color} rg 0 0 {width} {height} re f");
+        objects.push(format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {width} {height}]/Contents {} 0 R{more}>>", 4 + 2 * i));
+        objects.push(format!("<</Length {}>>stream\n{look}\nendstream", look.len()));
+    }
+    let mut out = "%PDF-1.4\n".to_owned();
+    let mut places = String::new();
+    for (i, object) in objects.iter().enumerate() {
+        places += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{} 0 obj{object}endobj\n", i + 1);
+    }
+    let start = out.len();
+    out + &format!("xref\n0 {}\n0000000000 65535 f \n{places}trailer<</Size {0}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF", objects.len() + 1)
+}
+
+const RED: &str = "1 0 0";
+const GRAY: &str = "0.5 0.5 0.5";
+
+#[test]
+fn a_pdf_shows_its_pages() {
+    let folder = Folder::new(&[("a.pdf", &pdf(&[(600, 800, RED, ""), (600, 800, "0 0 1", ""), (600, 800, GRAY, "")]))]);
+    let s = folder.drive("resize 1000 700\nopen a.pdf\nwait 50");
+    assert_eq!((s["pdf"]["pages"].as_u64(), s["pdf"]["page"].as_u64()), (Some(3), Some(1)));
+    // The space beside the page, and the page.
+    assert_eq!(s["pdf"]["colors"], serde_json::json!(["1f1f1f", "ff0000", "1f1f1f"]));
+    let s = folder.drive("resize 1000 700\nopen a.pdf\npdf-scroll 0.5\nwait 50");
+    assert_eq!((s["pdf"]["page"].as_u64(), s["pdf"]["colors"][1].as_str()), (Some(2), Some("0000ff")));
+    let s = folder.drive("resize 1000 700\nopen a.pdf\ntheme light\npdf-scroll 1\nwait 50");
+    assert_eq!((s["pdf"]["is_at_end"].as_bool(), s["pdf"]["colors"][0].as_str()), (Some(true), Some("ffffff")));
+    // Nothing of it stays behind.
+    let s = folder.drive("open a.pdf\nclose\nwait 50");
+    assert_eq!((&s["pdf"], s["tabs"].as_array().unwrap().len()), (&Value::Null, 0));
+}
+
+#[test]
+fn a_pdf_at_rest_holds_one_picture_and_nothing_else() {
+    let folder = Folder::new(&[("gray.pdf", &pdf(&[(600, 800, GRAY, ""); 9])), ("red.pdf", &pdf(&[(600, 800, RED, ""); 9]))]);
+    let moving = folder.drive("open gray.pdf\npdf-step 30 && pdf-step 30");
+    assert_eq!((moving["pdf"]["is_document_open"].as_bool(), moving["pdf"]["has_spare"].as_bool()), (Some(true), Some(true)));
+    let per_pixel = |s: &Value| s["pdf"]["picture_bytes"].as_f64().unwrap() / s["pdf"]["pixels"].as_f64().unwrap();
+    assert!(per_pixel(&moving) >= 4.0);
+    for (file, most) in [("gray.pdf", 1.2), ("red.pdf", 4.2)] {
+        let s = folder.drive(&format!("open {file}\npdf-step 30\npdf-step 30\nwait 600"));
+        assert_eq!((s["pdf"]["is_document_open"].as_bool(), s["pdf"]["has_spare"].as_bool()), (Some(false), Some(false)));
+        assert!(per_pixel(&s) <= most, "{file}: {}", per_pixel(&s));
+        // Going on from there looks the same.
+        let color = s["pdf"]["colors"][1].clone();
+        assert_eq!(folder.drive(&format!("open {file}\nwait 600\npdf-step 90\npdf-step -20"))["pdf"]["colors"][1], color);
+    }
+}
+
+#[test]
+fn a_pdf_keeps_its_place() {
+    let folder = Folder::new(&[("a.pdf", &pdf(&[(600, 800, GRAY, ""); 20])), ("b.md", "text")]).remembering();
+    let page = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\npdf-scroll 0.5{script}"))["pdf"]["page"].as_u64().unwrap();
+    let start = page("");
+    assert!((10..=11).contains(&start));
+    for script in ["\nzoom in\nzoom in", "\nresize 600 500", "\nsidebar", "\ntheme light", "\nopen b.md\nactivate a.pdf", "\nclose\nreopen"] {
+        assert_eq!(page(script), start, "{script}");
+    }
+    // Also in the next session.
+    assert_eq!(folder.drive("wait 50")["pdf"]["page"], start);
+    let scale = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf{script}"))["pdf"]["scale"].as_f64().unwrap();
+    assert!((scale("\nzoom reset\nzoom in") / scale("\nzoom reset") - 1.1).abs() < 0.001);
+}
+
+#[test]
+fn a_pdf_scrolls_with_the_keyboard() {
+    let folder = Folder::new(&[("a.pdf", &pdf(&[(600, 800, GRAY, ""); 9]))]);
+    let y = |keys: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\nfocus-content{keys}"))["pdf"]["y"].as_f64().unwrap();
+    assert_eq!((y(""), y("\npress down\npress down\npress up")), (0.0, 40.0));
+    assert!(y("\npress space") > 400.0);
+    assert_eq!(folder.drive("open a.pdf\nfocus-content\npress end")["pdf"]["is_at_end"], true);
+    assert_eq!(y("\npress end\npress home"), 0.0);
+}
+
+#[test]
+fn sideways_pages_and_odd_sizes_are_drawn_whole() {
+    let pages = [(400, 800, RED, "/Rotate 90"), (400, 800, RED, "/Rotate 180"), (3000, 200, RED, ""), (10, 10, RED, "")];
+    let folder = Folder::new(&[("a.pdf", &pdf(&pages))]);
+    let s = folder.drive("resize 1400 900\nopen a.pdf");
+    assert_eq!(s["pdf"]["pages"], 4);
+    // Turned, the first page is wide: the middle of it is as red as its edge.
+    let one = Folder::new(&[("a.pdf", &pdf(&pages[..1]))]).drive("resize 1400 900\nsidebar\nopen a.pdf");
+    assert_eq!(one["pdf"]["colors"][1], "ff0000");
+    assert!(one["pdf"]["scale"].as_f64().unwrap() > 1.0);
+}
+
+#[test]
+fn a_pdf_that_cant_be_shown_says_why() {
+    let folder = Folder::new(&[("broken.pdf", "%PDF-1.4 nothing"), ("empty.pdf", ""), ("ok.pdf", &pdf(&[(600, 800, RED, "")]))]);
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/locked.pdf"), folder.path("locked.pdf")).unwrap();
+    let text = |file: &str| folder.drive(&format!("open ok.pdf\nopen {file}"))["text"].as_str().unwrap().trim().to_owned();
+    assert_eq!(text("broken.pdf"), "This PDF can't be read.");
+    assert_eq!(text("empty.pdf"), "This PDF can't be read.");
+    assert_eq!(text("locked.pdf"), "This PDF needs a password. Wisp can't open it.");
+    assert_eq!(folder.drive("open broken.pdf\nopen ok.pdf")["pdf"]["pages"], 1);
+}
+
+#[test]
+fn a_pdf_with_a_form_says_that_it_is_not_all_there() {
+    let note = |kind: &str| pdf(&[(600, 800, RED, &format!("/Annots[<</Type/Annot/Subtype/{kind}/Rect[0 0 9 9]>>]"))]);
+    let folder = Folder::new(&[("form.pdf", &note("Widget")), ("link.pdf", &note("Link"))]);
+    assert_eq!(folder.drive("open form.pdf")["notice"], "Form fields and notes of this PDF are not shown");
+    assert_eq!(folder.drive("open link.pdf")["notice"], Value::Null);
+}
+
+#[test]
+fn a_pdf_that_changes_is_drawn_again_in_place() {
+    let folder = Folder::new(&[("a.pdf", &pdf(&[(600, 800, RED, ""); 9])), ("new", &pdf(&[(600, 800, "0 1 0", ""); 9]))]);
+    let s = folder.drive("resize 1000 700\nopen a.pdf\npdf-scroll 0.5\nwait 100\ncopy-over new a.pdf\nwait 700");
+    assert_eq!((s["pdf"]["page"].as_u64(), s["pdf"]["colors"][1].as_str()), (Some(5), Some("00ff00")));
+    // Find, search and saving have nothing to do here and do no harm.
+    let s = folder.drive("folder .\nopen a.pdf\nfind\nfind-type a\nfind-key escape\nsearch-folder\nsearch-type obj\nwait-search\nsave\ntoggle\ncopy-all");
+    assert!(results(&s).iter().all(|r| !r.contains("a.pdf")), "{:?}", results(&s)[0]);
+    let s = folder.drive("open a.pdf\ndelete a.pdf\nwait 600\npdf-step 50");
+    assert_eq!(s["tabs"][0]["deleted"], true);
 }

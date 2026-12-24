@@ -29,13 +29,16 @@ pub struct Driver {
     /// When the last search began, and how long finding took.
     searched: Option<Instant>,
     find_time: Duration,
+    /// How long each small step through a PDF took, and the most memory used.
+    steps: Vec<Duration>,
+    most: u64,
 }
 
 pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("WISP_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("WISP_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, steps: Vec::new(), most: 0 });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -180,6 +183,40 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "focus-content" => window.focus_content(),
         // Through the window, as from the keyboard.
         "press-escape" => window.press("\u{1b}", 53),
+        "pdf-step" => {
+            let started = Instant::now();
+            window.with_pdf(|p| p.scroll_by(arg.parse().expect("takes points")));
+            set(&|d| {
+                d.steps.push(started.elapsed());
+                d.most = d.most.max(crate::memory::footprint());
+            });
+        }
+        "pdf-scroll" => {
+            window.with_pdf(|p| p.scroll_to(arg.parse().expect("takes a share")));
+            set(&|d| d.most = d.most.max(crate::memory::footprint()));
+        }
+        // Opens every PDF named in a list, and draws the start, middle and end.
+        "pdf-all" => {
+            let list = std::fs::read_to_string(arg).expect("the list is readable");
+            let mut report = String::new();
+            for path in list.lines() {
+                std::fs::write(format!("{arg}.at"), path).expect("can be written");
+                let started = Instant::now();
+                let result = objc2::rc::autoreleasepool(|_| window.try_pdf(Path::new(path)));
+                report += &format!("{result} {} {} {path}\n", started.elapsed().as_millis(), crate::memory::footprint() >> 20);
+            }
+            std::fs::write(format!("{arg}.done"), report).expect("can be written");
+        }
+        "press" => {
+            let (letters, code) = match arg {
+                "space" => (" ", 49),
+                "down" => ("\u{f701}", 125),
+                "up" => ("\u{f700}", 126),
+                "end" => ("\u{f72b}", 119),
+                _ => ("\u{f729}", 115),
+            };
+            window.press(letters, code);
+        }
         "show-selection" => window.with_editor(|e| e.scrollRangeToVisible(e.selectedRange())),
         "select" => {
             let (at, len) = arg.split_once(' ').expect("takes a place and a length");
@@ -309,6 +346,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         }
         "pause" => set(&|d| d.pause_until = Some(PathBuf::from(arg))),
         "shot" => shot(&window.frame_view().expect("window has a frame"), Path::new(arg)),
+        // What is really on screen, from the window server. An app may always see
+        // its own windows.
+        "true-shot" => window.true_shot(Path::new(arg)),
         "state" => {
             let mut state = window.state();
             state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
@@ -328,6 +368,14 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 let dirty = tabs.iter().any(|t| t["dirty"] == true);
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
+            let steps = app.ivars().driver.borrow().as_ref().map(|d| (d.steps.clone(), d.most)).unwrap_or_default();
+            if !steps.0.is_empty() || steps.1 > 0 {
+                let ms = |d: &Duration| d.as_secs_f64() * 1000.0;
+                let mut sorted: Vec<_> = steps.0.iter().map(ms).collect();
+                sorted.sort_by(f64::total_cmp);
+                let at = |share: f64| sorted.get((sorted.len() as f64 * share) as usize).copied();
+                state["steps"] = serde_json::json!({ "median_ms": at(0.5), "slow_ms": at(0.95), "most_mb": steps.1 >> 20 });
+            }
             state["find_ms"] = app.ivars().driver.borrow().as_ref().map(|d| d.find_time.as_millis() as u64).into();
             state["launch_ms"] = app.ivars().first_shown.get().map(|t| t.as_millis() as u64).into();
             // Written under another name first, so a waiting script never reads half a file.

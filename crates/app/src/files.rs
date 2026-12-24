@@ -58,17 +58,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wisp-kind-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let place = |name: &str| dir.join(name);
-        std::fs::write(place("real.pdf"), "%PDF").unwrap();
+        std::fs::write(place("real.docx"), "PK").unwrap();
         std::fs::write(place("run.terminal"), "<plist/>").unwrap();
-        std::os::unix::fs::symlink("run.terminal", place("link.pdf")).unwrap();
-        std::os::unix::fs::symlink("real.pdf", place("fine.pdf")).unwrap();
+        std::os::unix::fs::symlink("run.terminal", place("link.docx")).unwrap();
+        std::os::unix::fs::symlink("real.docx", place("fine.docx")).unwrap();
         // What Finder makes with "Make Alias".
         let options = NSURLBookmarkCreationOptions::SuitableForBookmarkFile;
         let target = file_url(&place("run.terminal"));
         let data = target.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(options, None, None).unwrap();
-        NSURL::writeBookmarkData_toURL_options_error(&data, &file_url(&place("alias.pdf")), 0).unwrap();
+        NSURL::writeBookmarkData_toURL_options_error(&data, &file_url(&place("alias.docx")), 0).unwrap();
 
-        let kinds = ["real.pdf", "fine.pdf", "link.pdf", "alias.pdf"].map(|name| kind_of(&place(name)).unwrap());
+        let kinds = ["real.docx", "fine.docx", "link.docx", "alias.docx"].map(|name| kind_of(&place(name)).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(kinds, [FileKind::External, FileKind::External, FileKind::Blocked, FileKind::Blocked]);
     }

@@ -43,3 +43,10 @@ pub fn release_soon() {
         unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
     });
 }
+
+/// What the app uses now, in bytes, as Activity Monitor shows it.
+pub fn footprint() -> u64 {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let done = unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, std::ptr::from_mut(&mut info).cast()) };
+    if done == 0 { info.ri_phys_footprint } else { 0 }
+}

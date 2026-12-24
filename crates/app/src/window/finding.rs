@@ -36,9 +36,9 @@ impl Finding {
 }
 
 impl Window {
-    /// The text on show and what lays it out. `None` for an image.
+    /// The text on show and what lays it out. `None` for an image or a PDF.
     fn searchable(&self) -> Option<(Retained<NSTextView>, Retained<TextLayout>)> {
-        if self.image.borrow().is_some() {
+        if self.image.borrow().is_some() || self.pdf.borrow().is_some() {
             return None;
         }
         Some(match &*self.editor.borrow() {

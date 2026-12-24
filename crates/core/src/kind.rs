@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 pub enum FileKind {
     Markdown,
     Image,
+    Pdf,
     Text,
     /// Opens in its default app.
     External,
@@ -16,7 +17,7 @@ pub enum FileKind {
 
 /// Documents and media whose default apps only display them.
 const EXTERNAL: &[&str] = &[
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "epub", "mp3", "m4a", "wav",
+    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "epub", "mp3", "m4a", "wav",
     "aac", "flac", "aiff", "mp4", "m4v", "mov", "avi", "mkv", "webm",
 ];
 
@@ -27,6 +28,7 @@ pub fn classify(path: &Path, head: &[u8], executable: bool) -> FileKind {
     match extension.as_deref().unwrap_or("") {
         "md" | "markdown" | "mdx" | "mdown" => FileKind::Markdown,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg" | "bmp" | "tiff" | "tif" | "ico" => FileKind::Image,
+        "pdf" => FileKind::Pdf,
         e if EXTERNAL.contains(&e) => {
             if executable { FileKind::Blocked } else { FileKind::External }
         }
@@ -151,8 +153,10 @@ mod tests {
         assert_eq!(classify(p("x.pkg"), b"xar!\0", false), FileKind::Blocked);
         assert_eq!(classify(p("run.command"), b"#!/bin/sh\n", true), FileKind::Text);
         assert_eq!(classify(p("a.workflow"), b"<?xml", false), FileKind::Text);
-        assert_eq!(classify(p("a.pdf"), b"%PDF-1.7\0", false), FileKind::External);
-        assert_eq!(classify(p("a.pdf"), b"%PDF-1.7\0", true), FileKind::Blocked);
+        assert_eq!(classify(p("a.docx"), b"PK\0", false), FileKind::External);
+        assert_eq!(classify(p("a.docx"), b"PK\0", true), FileKind::Blocked);
+        // Shown by the app itself, so it does not matter what macOS would do.
+        assert_eq!(classify(p("a.PDF"), b"%PDF-1.7\0", true), FileKind::Pdf);
         assert_eq!(classify(p("a.pdf.app"), b"\0", false), FileKind::Blocked);
     }
 

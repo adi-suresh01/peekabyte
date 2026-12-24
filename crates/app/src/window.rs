@@ -43,6 +43,7 @@ use crate::image_view::ImageView;
 use crate::images::Images;
 use crate::md_view::MdView;
 use crate::memory::release_soon;
+use crate::pdf_view::{PdfView, Refusal};
 use crate::quickopen_panel::{PanelEvent, QuickOpen};
 use crate::render::{DETAILS_LINK, RenderOptions, color, render};
 use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button};
@@ -67,6 +68,8 @@ pub struct Window {
     /// Exists only while an image is shown, because even a hidden view keeps
     /// the memory of its picture.
     image: RefCell<Option<Retained<ImageView>>>,
+    /// Exists only while a PDF is shown.
+    pdf: RefCell<Option<PdfView>>,
     /// Exists only while raw text is shown.
     editor: RefCell<Option<Editor>>,
     toast: Toast,
@@ -162,6 +165,7 @@ impl Window {
             sidebar,
             md,
             image: RefCell::default(),
+            pdf: RefCell::default(),
             editor: RefCell::default(),
             toast: Toast::default(),
             quick: RefCell::default(),
@@ -512,7 +516,7 @@ impl Window {
             Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
             Ok(FileKind::External) => return self.open_outside(&file_url(&real_path(path))),
             Ok(FileKind::Blocked) => return self.notify("Wisp can't show this file", Some(path)),
-            Ok(FileKind::Markdown | FileKind::Image | FileKind::Text) => {}
+            Ok(FileKind::Markdown | FileKind::Image | FileKind::Pdf | FileKind::Text) => {}
         }
         self.toast.hide();
         if self.sidebar.folder().is_none() {
@@ -654,7 +658,8 @@ impl Window {
     /// content, it moves to the new.
     fn swap_content(&self, load: impl FnOnce(&Self)) {
         let editor = self.editor.borrow().as_ref().is_some_and(|e| self.has_focus(e.text_view()));
-        let had_focus = editor || self.has_focus(self.md.page());
+        let pdf = self.pdf.borrow().as_ref().is_some_and(|p| self.has_focus(p.pages()));
+        let had_focus = editor || pdf || self.has_focus(self.md.page());
         load(self);
         // The window itself has it when nothing else does.
         if had_focus || self.has_focus(&self.ns) {
@@ -663,6 +668,10 @@ impl Window {
     }
 
     pub fn focus_content(&self) {
+        if let Some(pdf) = &*self.pdf.borrow() {
+            self.ns.makeFirstResponder(Some(pdf.pages()));
+            return;
+        }
         match &*self.editor.borrow() {
             Some(editor) => self.ns.makeFirstResponder(Some(editor.text_view())),
             None => self.ns.makeFirstResponder(Some(self.md.page())),
@@ -706,11 +715,18 @@ impl Window {
     }
 
     /// Byte offset in the source of what is at the top of the content.
+    /// A PDF has places of its own kind.
     fn place(&self) -> usize {
+        if let Some(pdf) = &*self.pdf.borrow() {
+            return pdf.place();
+        }
         self.editor.borrow().as_ref().map_or_else(|| self.md.anchor(), Editor::anchor)
     }
 
     fn go_to(&self, anchor: usize) {
+        if let Some(pdf) = &*self.pdf.borrow() {
+            return pdf.go_to(anchor);
+        }
         match &*self.editor.borrow() {
             Some(editor) => editor.scroll_to_anchor(anchor),
             None => self.md.scroll_to_anchor(anchor),
@@ -737,6 +753,7 @@ impl Window {
                 // The old content goes first, so two documents are never held at once.
                 w.md.clear();
                 w.drop_image();
+                w.drop_pdf();
                 w.drop_editor();
                 w.open_details.borrow_mut().clear();
                 w.shown.set(active);
@@ -825,6 +842,7 @@ impl Window {
         let kind = if is_open { Ok(kind_by_name(&path)) } else { kind_of(&path) };
         let kind = match kind {
             Ok(FileKind::Image) if self.show_image(&path) => return,
+            Ok(FileKind::Pdf) => return self.show_pdf(&path),
             Ok(kind @ (FileKind::Markdown | FileKind::Text)) => kind,
             Ok(_) if is_open => FileKind::Text,
             Ok(_) => return self.show_markdown(&path, &Document::message("Wisp can't show this file.")),
@@ -883,11 +901,13 @@ impl Window {
         };
         self.drop_editor();
         self.drop_image();
+        self.drop_pdf();
         self.md.show(render(doc, &options));
     }
 
     fn show_editor(&self, text: &str, setup: Setup) {
         self.drop_editor();
+        self.drop_pdf();
         self.md.clear();
         let page = self.md.view();
         let window = self.this.clone();
@@ -944,6 +964,56 @@ impl Window {
         true
     }
 
+    /// Fills the tab with a PDF, or says why that is not possible.
+    fn show_pdf(&self, path: &Path) {
+        self.drop_editor();
+        self.drop_image();
+        self.drop_pdf();
+        self.md.clear();
+        match PdfView::new(self.ns.mtm(), self.md.view().frame(), path, self.zoom.get()) {
+            Ok(view) => {
+                self.cover_page(view.view());
+                if view.is_incomplete {
+                    self.notify("Form fields and notes of this PDF are not shown", Some(path));
+                }
+                *self.pdf.borrow_mut() = Some(view);
+            }
+            Err(Refusal::Locked) => self.show_markdown(path, &Document::message("This PDF needs a password. Wisp can't open it.")),
+            Err(Refusal::Damaged) => self.show_markdown(path, &Document::message("This PDF can't be read.")),
+        }
+    }
+
+    fn drop_pdf(&self) {
+        if let Some(pdf) = self.pdf.borrow_mut().take() {
+            pdf.view().removeFromSuperview();
+            self.md.view().setHidden(false);
+        }
+    }
+
+    /// Opens and draws a PDF without a tab, and tells how that went.
+    #[cfg(feature = "drive")]
+    pub fn try_pdf(&self, path: &Path) -> String {
+        self.show_pdf(path);
+        let result = match &*self.pdf.borrow() {
+            None => self.md.text().trim().replace(' ', "_"),
+            Some(pdf) => {
+                for share in [0.0, 0.5, 1.0] {
+                    pdf.scroll_to(share);
+                    self.ns.displayIfNeeded();
+                }
+                format!("{}_pages{}", pdf.state()["pages"], if pdf.is_incomplete { "_incomplete" } else { "" })
+            }
+        };
+        self.drop_pdf();
+        result
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn with_pdf(&self, action: impl FnOnce(&PdfView)) {
+        action(self.pdf.borrow().as_ref().expect("a PDF is on show"));
+        self.ns.displayIfNeeded();
+    }
+
     fn drop_image(&self) {
         if let Some(view) = self.image.borrow_mut().take() {
             view.clear();
@@ -977,6 +1047,9 @@ impl Window {
         self.restyle_search();
         self.bar.setNeedsDisplay(true);
         self.toast.hide();
+        if let Some(pdf) = &*self.pdf.borrow() {
+            return pdf.restyle();
+        }
         match self.shown_image() {
             Some(image) => image.setNeedsDisplay(true),
             None => self.reload(),
@@ -991,9 +1064,13 @@ impl Window {
     }
 
     pub fn set_zoom(&self, zoom: f64) {
-        if self.zoom.replace(zoom) != zoom && self.shown_image().is_none() {
-            self.reload();
+        if self.zoom.replace(zoom) == zoom || self.shown_image().is_some() {
+            return;
         }
+        if let Some(pdf) = &*self.pdf.borrow() {
+            return pdf.set_zoom(zoom);
+        }
+        self.reload();
     }
 
     /// Shows the box for finding a file by its name, or closes it.
@@ -1128,6 +1205,22 @@ impl Window {
     }
 
     #[cfg(feature = "drive")]
+    pub fn true_shot(&self, path: &Path) {
+        use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+        type Take = unsafe extern "C" fn(NSRect, u32, u32, u32) -> *mut objc2_core_graphics::CGImage;
+        let take = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr()) };
+        assert!(!take.is_null(), "macOS can still take pictures of windows");
+        let take: Take = unsafe { std::mem::transmute(take) };
+        let whole = NSRect::new(NSPoint::new(f64::INFINITY, f64::INFINITY), NSSize::new(0.0, 0.0));
+        // Only this window, without its shadow, in full resolution.
+        let image = unsafe { take(whole, 8, self.ns.windowNumber() as u32, 1 | 8) };
+        let image = std::ptr::NonNull::new(image).expect("the window is on screen");
+        let rep = unsafe { NSBitmapImageRep::initWithCGImage(objc2::AnyThread::alloc(), image.as_ref()) };
+        let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) };
+        std::fs::write(path, png.expect("bitmap encodes as PNG").to_vec()).expect("the path is writable");
+    }
+
+    #[cfg(feature = "drive")]
     pub fn click_sidebar_button(&self) {
         let button = self.ns.titlebarAccessoryViewControllers().iter().find_map(|c| c.view().downcast::<NSButton>().ok());
         unsafe { button.expect("the title bar has a button").performClick(None) };
@@ -1187,6 +1280,7 @@ impl Window {
             "tables": self.md.page().table_edges(),
             "text_height": self.md.page().text_height(),
             "scroll": self.md.scroll_y(),
+            "pdf": self.pdf.borrow().as_ref().map(|p| p.state()),
             "find": self.finding_state(),
             "search": self.searching.pane.borrow().as_ref().map_or(serde_json::json!({ "open": false }), |p| p.state()),
             "lines": self.editor.borrow().as_ref().map(|e| e.text_view().line_state()),
@@ -1209,7 +1303,7 @@ impl Window {
             "image_edges": self.md.image_edges(),
             "image_zoom": image.as_ref().map(|view| view.zoom()),
             "images": { "shown": images.0, "failed": images.1, "loads": images.2 },
-            "focus": if self.has_focus(self.md.page()) {
+            "focus": if self.has_focus(self.md.page()) || self.pdf.borrow().as_ref().is_some_and(|p| self.has_focus(p.pages())) {
                 "page"
             } else if self.editor.borrow().as_ref().is_some_and(|e| self.has_focus(e.text_view())) {
                 "editor"
