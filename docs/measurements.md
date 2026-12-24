@@ -73,11 +73,13 @@ Everything built, a folder open in the sidebar.
 | Opening 32KB, in ms | 100 | 34 | 51 | 62 |
 | Opening 533KB, in ms | 1000 | 387 | 412 | 376 |
 
-These were taken on the built-in Retina screen. After the fixes that followed the
-final review, the same steps with the window in view on a 1920x1080 monitor, which
-has a quarter of the pixels, took 24.3 MB for one file, 24.1 with ten tabs, and
-24.5 after the 6000x4000 image. Before and after those fixes, one file took the
-same 31.3 MB with the window covered by others.
+These were taken on the built-in Retina screen. After the final review, the + and
+explorer buttons and the change of name, the same steps on the same screen took 32.8
+and 39.4 MB for one file, 39.5 with ten tabs, and 39.2 after the 6000x4000 image.
+
+A 1920x1080 monitor has a quarter of the pixels and takes less: 24.3 MB for one file,
+24.1 with ten tabs, and 24.5 after the image. Those three were measured with the
+explorer hidden, by a mistake in `measure.sh` that is now fixed.
 
 In the first second after launch the app briefly takes about 125 MB, while macOS
 sets up its graphics.
