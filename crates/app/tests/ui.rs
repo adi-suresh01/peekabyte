@@ -1849,3 +1849,51 @@ fn a_bad_diagram_is_shown_as_text_and_stops_no_other() {
     // Closed in the meantime.
     assert_eq!(count(&folder.drive("open slow.md\nclose\nwait 2800"), "tabs"), 0);
 }
+
+#[test]
+fn formulas_are_drawn_in_their_line_and_on_their_own() {
+    let text = "Set $\\theta \\in \\mathbb{R}^d$ for $5, or $PATH.\n\n$$\nx = \\frac{a}{b}\n$$\n\n|a|\n|-|\n|$x_1$|\n\n- $x_1$\n";
+    let folder = Folder::new(&[("a.md", text), ("b.md", "text")]);
+    let s = folder.drive("open a.md\nwait-diagrams");
+    // Two of the four are the same.
+    assert_eq!((s["formulas"][0].as_u64(), count(&s, "image_edges")), (Some(3), 4));
+    let shown = s["text"].as_str().unwrap();
+    assert!(!shown.contains("theta") && !shown.contains("frac") && shown.contains("for $5, or $PATH."), "{shown}");
+    // Copied as it was written, and so is the raw text.
+    let copied = folder.drive("open a.md\nwait-diagrams\ncopy-all")["clipboard_text"].as_str().unwrap().to_owned();
+    assert!(copied.contains("Set $\\theta \\in \\mathbb{R}^d$ for $5") && copied.contains("$$\nx = \\frac{a}{b}\n$$"), "{copied}");
+    assert_eq!(folder.drive("open a.md\ntoggle")["text"].as_str().unwrap(), text);
+    // Nothing of it stays behind.
+    assert_eq!(folder.drive("open a.md\nwait-diagrams\nopen b.md")["formulas"], serde_json::json!([0, 0]));
+}
+
+#[test]
+fn a_formula_does_not_disturb_its_line() {
+    let height = |text: &str| drive(&[("a.md", text)], "open a.md\nwait-diagrams")["text_height"].as_f64().unwrap();
+    let plain = height("a line with x in it\n\nafter");
+    assert_eq!(height("a line with $x_1$ in it\n\nafter"), plain);
+    // One that is too high for the line gets the room it needs.
+    let tall = height("a line with $\\frac{\\frac{a}{b}}{\\frac{c}{d}}$ in it\n\nafter");
+    assert!(tall > plain + 5.0 && tall < plain + 60.0, "{tall} {plain}");
+    // It has the size of the text around it, and follows the zoom.
+    let width = |text: &str, script: &str| {
+        let s = drive(&[("a.md", text)], &format!("open a.md\nwait-diagrams\n{script}"));
+        s["image_edges"][0][1].as_f64().unwrap() - s["image_edges"][0][0].as_f64().unwrap()
+    };
+    let usual = width("$x + y$", "");
+    assert!((width("# $x + y$", "") / usual - 2.0).abs() < 0.05);
+    assert!((width("$x + y$", "zoom in\nzoom in") / usual - 1.2).abs() < 0.05);
+    // A long one is made to fit.
+    let sum = (0..60).map(|i| format!("x_{{{i}}}")).collect::<Vec<_>>().join(" + ");
+    let s = drive(&[("a.md", &format!("```math\n{sum}\n```\n"))], "resize 700 500\nopen a.md\nwait-diagrams");
+    assert!(s["image_edges"][0][1].as_f64().unwrap() <= s["page_width"].as_f64().unwrap() + 0.5);
+}
+
+#[test]
+fn a_formula_that_makes_no_sense_stays_as_it_is_written() {
+    let text = "One $\\frac{a}{$ and $\\nosuchthing{x}$, but $x^2$.\n\n```math\nx^2 %% crash\n```\n\nand $y^2$\n";
+    let s = drive(&[("a.md", text)], "open a.md\nwait-diagrams");
+    assert_eq!((s["formulas"][0].as_u64(), count(&s, "image_edges")), (Some(2), 2), "{}", s["text"]);
+    let shown = s["text"].as_str().unwrap();
+    assert!(shown.contains("$\\frac{a}{$") && shown.contains("$\\nosuchthing{x}$") && shown.contains("%% crash"), "{shown}");
+}

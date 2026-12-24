@@ -15,7 +15,7 @@ use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRa
 use wisp_core::refs::Outcome;
 use wisp_core::theme::theme;
 
-use crate::diagrams::Diagrams;
+use crate::drawings::Drawings;
 use crate::images::Images;
 use crate::layout::TextLayout;
 use crate::page::{PageView, scroll_to_char, top_char};
@@ -33,7 +33,7 @@ pub struct MdView {
     layout: Retained<TextLayout>,
     shown: RefCell<Shown>,
     images: Images,
-    diagrams: Diagrams,
+    drawings: Drawings,
 }
 
 /// What is known about the document on screen, besides its text.
@@ -84,7 +84,7 @@ impl MdView {
         scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(true);
         scroll.setDocumentView(Some(&page));
-        let view = Self { scroll, page, storage, layout, shown: RefCell::default(), images: Images::new(mtm), diagrams: Diagrams::new(mtm) };
+        let view = Self { scroll, page, storage, layout, shown: RefCell::default(), images: Images::new(mtm), drawings: Drawings::new(mtm) };
         view.restyle();
         view
     }
@@ -104,8 +104,8 @@ impl MdView {
         &self.images
     }
 
-    pub fn diagrams(&self) -> &Diagrams {
-        &self.diagrams
+    pub fn drawings(&self) -> &Drawings {
+        &self.drawings
     }
 
     pub fn page(&self) -> &PageView {
@@ -184,7 +184,7 @@ impl MdView {
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
         self.images.clear();
-        self.diagrams.clear();
+        self.drawings.clear();
     }
 
     /// Source offset of whatever is at the top of the view.

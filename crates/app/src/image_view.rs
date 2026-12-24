@@ -20,7 +20,7 @@ use wisp_core::kind::ImageSource;
 use wisp_core::theme::theme;
 
 use crate::decode::{cf_url, file_url};
-use crate::diagrams::draw_in;
+use crate::drawings::{Glyphs, draw_in};
 use crate::images::{Images, draw_pixels};
 use crate::render::color;
 use crate::sidebar::icon_button;
@@ -79,7 +79,7 @@ define_class!(
                 NSSize::new(size.width * zoom, size.height * zoom),
             );
             if let Some(drawing) = &*state.drawing.borrow() {
-                return draw_in(drawing, frame);
+                return draw_in(drawing, &Glyphs::new(), frame);
             }
             match &*state.frame.borrow() {
                 Some(pixels) => draw_pixels(pixels, frame),

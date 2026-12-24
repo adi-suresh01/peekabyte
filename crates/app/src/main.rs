@@ -2,7 +2,7 @@
 
 mod alert;
 mod decode;
-mod diagrams;
+mod drawings;
 mod download;
 mod editor;
 #[cfg(feature = "drive")]

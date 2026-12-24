@@ -27,9 +27,33 @@ pub fn parse(src: &str) -> Document {
         body = len;
     }
     for (event, range) in Parser::new_ext(&src[body..], options).into_offset_iter() {
-        b.event(event, range.start + body..range.end + body);
+        let range = range.start + body..range.end + body;
+        let event = match event {
+            // The second sign belongs to what follows, as in `$5-$10`.
+            Event::InlineMath(t) if src[range.end..].starts_with(|c: char| c.is_alphanumeric()) => Event::Text(format!("${t}$").into()),
+            event => event,
+        };
+        b.event(event, range);
     }
     b.finish(src.len())
+}
+
+/// Whether the text between two dollar signs is a formula, and not money, a
+/// variable of a shell or plain words.
+fn is_formula(text: &str) -> bool {
+    const FUNCTIONS: [&str; 14] = ["sin", "cos", "tan", "log", "exp", "max", "min", "lim", "det", "mod", "gcd", "sup", "inf", "arg"];
+    let bytes = text.as_bytes();
+    let is_letter = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphanumeric);
+    let has_mark = bytes.iter().enumerate().any(|(i, b)| match b {
+        b'\\' => bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic),
+        b'^' => true,
+        // `x_i` and `x_{i}`, but not `MY_NAME`.
+        b'_' => bytes.get(i + 1) == Some(&b'{') || (is_letter(i + 1) && !is_letter(i + 2)),
+        _ => false,
+    });
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || " +-*/=<>()[]{}.,|!:;'%~&".contains(c);
+    let mut words = text.split(|c: char| !c.is_ascii_alphabetic());
+    has_mark || (text.chars().all(is_plain) && words.all(|w| w.len() < 3 || FUNCTIONS.contains(&w)))
 }
 
 /// Something that holds blocks while its closing tag has not been seen yet.
@@ -141,11 +165,11 @@ impl Builder {
                     *task = Some(done);
                 }
             }
-            // Dollar signs are far more often money than math, so this stays as written.
-            Event::InlineMath(t) => self.push_text(&format!("${t}$"), Style::default(), range),
+            // Dollar signs are often money, so not everything between two is math.
+            Event::InlineMath(t) => self.push_text(&format!("${t}$"), Style { math: is_formula(&t), ..Style::default() }, range),
             Event::DisplayMath(t) => {
                 self.display_math = true;
-                self.push_text(t.trim(), Style { code: true, ..Style::default() }, range);
+                self.push_text(t.trim(), Style { math: true, code: true, ..Style::default() }, range);
             }
             Event::FootnoteReference(label) => {
                 let n = self.notes.iter().position(|l| **l == *label).unwrap_or_else(|| {
@@ -239,15 +263,8 @@ impl Builder {
                 if let Some(Open { kind: OpenKind::Item { loose, .. }, .. }) = self.open.last_mut() {
                     *loose = true;
                 }
-                if self.display_math && self.spans.len() == 1 && self.spans[0].style.code {
-                    let text = std::mem::take(&mut self.spans[0].text);
-                    self.take_spans();
-                    self.push_block(BlockKind::Code { lang: Some("math".to_owned()), text }, range);
-                } else {
-                    self.spans_src = Some(range);
-                    self.flush();
-                }
-                self.display_math = false;
+                self.spans_src = Some(range);
+                self.flush();
                 self.end_inline_html();
             }
             TagEnd::HtmlBlock => {
@@ -351,12 +368,14 @@ impl Builder {
             kbd: has(Effect::Kbd),
             sub: has(Effect::Sub),
             sup: style.sup || has(Effect::Sup),
+            math: style.math,
         };
         let link = self.link();
         if let Some(last) = self.spans.last_mut()
             && last.style == style
             && last.link == link
             && last.image.is_none()
+            && !style.math
         {
             last.text.push_str(text);
             return;
@@ -390,9 +409,38 @@ impl Builder {
         link_urls(std::mem::take(&mut self.spans))
     }
 
+    /// Puts each large formula between the text before and after it.
+    fn flush_formulas(&mut self) {
+        let src = self.spans_src.clone().unwrap_or(0..0);
+        for span in std::mem::take(&mut self.spans) {
+            if span.style.math && span.style.code {
+                self.flush_piece(&src);
+                self.push_block(BlockKind::Code { lang: Some("math".to_owned()), text: span.text }, src.clone());
+            } else {
+                self.spans.push(span);
+            }
+        }
+        self.flush_piece(&src);
+    }
+
+    /// Ends a part of a paragraph, without the space between it and the next.
+    fn flush_piece(&mut self, src: &Range<usize>) {
+        if let Some(first) = self.spans.first_mut() {
+            first.text = first.text.trim_start().to_owned();
+        }
+        if let Some(last) = self.spans.last_mut() {
+            last.text = last.text.trim_end().to_owned();
+        }
+        self.spans_src = Some(src.clone());
+        self.flush();
+    }
+
     /// Ends the current run of text and puts it where it belongs, usually in a
     /// paragraph of its own.
     fn flush(&mut self) {
+        if std::mem::take(&mut self.display_math) {
+            return self.flush_formulas();
+        }
         let src = self.spans_src.clone().unwrap_or(0..0);
         let mut text = self.take_spans();
         // Spaces around HTML tags are only there to lay out the source.
@@ -874,9 +922,40 @@ mod tests {
     }
 
     #[test]
-    fn display_math_is_code_but_prices_are_text() {
-        assert!(matches!(kind("$$\nx^2\n$$", 0), BlockKind::Code { text, .. } if text == "x^2"));
-        assert_eq!(parse("costs $5-$10").plain_text(), "costs $5-$10");
+    fn formulas_are_told_from_prices_and_shell_variables() {
+        let formulas = |src: &str| {
+            let doc = parse(src);
+            let found: Vec<_> = doc.formulas().iter().map(|f| f.tex.clone()).collect();
+            // Until it is drawn, all of it is shown as written.
+            assert_eq!(doc.plain_text(), src);
+            found
+        };
+        for tex in ["x", "x^2", "x_i", "x_{ij}", "\\frac{a}{b}", "O(n)", "k = 10", "n \\times d", "a, b", "\\theta", "f(x) = 2x + 1", "\\log n", "sin x", "3 < 5", "100", "|S|"] {
+            assert_eq!(formulas(&format!("so ${tex}$ it is")), [tex], "{tex}");
+        }
+        for text in ["costs $5-$10", "from $5 to $10 each", "a $PATH$ b", "set $HOME/bin:$PATH", "$MY_VAR$", "US$5/US$10", "$ x $", "just $one here", "$5 and 10$", "the $name$ of", "`$x$`", "\\$x$"] {
+            assert_eq!(parse(text).formulas().len(), 0, "{text}");
+        }
+        // Anywhere in a document, each with the size it is shown at.
+        let all = parse("# $a$\n\n- $b$\n\n> $c$\n\n|$d$|\n|-|\n|$e$|\n\n$$f$$\n\n<details><summary>More</summary>\n\n$h$\n\n</details>\n\n**$i$**\n\n```math\nj\n```\n");
+        let all: Vec<_> = all.formulas().into_iter().map(|f| (f.tex, f.is_display)).collect();
+        let wanted: Vec<_> = "abcdefhij".chars().map(|c| (c.to_string(), matches!(c, 'f' | 'j'))).collect();
+        assert_eq!(all, wanted);
+    }
+
+    #[test]
+    fn display_formulas_are_blocks_of_their_own() {
+        let is_math = |b: &Block, wanted: &str| matches!(&b.kind, BlockKind::Code { lang, text } if text == wanted && lang.as_deref() == Some("math"));
+        let blocks = |src: &str| parse(src).blocks;
+        assert!(is_math(&blocks("$$\nx^2\n$$")[0], "x^2"));
+        let words = |b: &Block| Document { blocks: vec![b.clone()], ..Document::default() }.plain_text();
+        let b = blocks("First\n$$\na = b\n$$\nwhere $a$ is **it**.");
+        assert_eq!((b.len(), words(&b[0]), words(&b[2])), (3, "First".to_owned(), "where $a$ is it.".to_owned()));
+        assert!(is_math(&b[1], "a = b"));
+        assert_eq!(blocks("$$a$$ $$b$$").len(), 2);
+        // In a list or a table it stays where it is.
+        assert!(matches!(&blocks("- $$a$$")[0].kind, BlockKind::List { items, .. } if is_math(&items[0].blocks[0], "a")));
+        assert_eq!(parse("|a|\n|-|\n|$$x$$|").formulas()[0].tex, "x");
     }
 
     #[test]

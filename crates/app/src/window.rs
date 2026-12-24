@@ -15,7 +15,7 @@ use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use wisp_core::doc::Document;
-use wisp_core::drawing::Drawing;
+use wisp_core::drawing::{Drawing, Source};
 use wisp_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
 use wisp_core::highlight::lang_for_path;
 use wisp_core::kind::{FileKind, Target, classify, resolve_link};
@@ -249,7 +249,7 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(&window);
-        window.md.diagrams().on_arrival(move || {
+        window.md.drawings().on_arrival(move || {
             if let Some(window) = weak.upgrade() {
                 window.reload();
             }
@@ -945,9 +945,12 @@ impl Window {
             open_details: &self.open_details.borrow(),
             base_dir: path.parent().unwrap_or(Path::new("/")),
             images: self.md.images(),
-            diagrams: self.md.diagrams(),
+            drawings: self.md.drawings(),
         };
-        self.md.diagrams().prepare(&doc.diagrams());
+        // A diagram can take long, which formulas never do.
+        let formulas = doc.formulas().into_iter().map(Source::Formula);
+        let diagrams = doc.diagrams().into_iter().map(|text| Source::Diagram(text.to_owned()));
+        self.md.drawings().prepare(formulas.chain(diagrams).collect());
         self.drop_editor();
         self.drop_image();
         self.drop_pdf();
@@ -1229,7 +1232,7 @@ impl Window {
             return;
         }
         if let Some(text) = link.strip_prefix(DIAGRAM_LINK) {
-            return self.md.diagrams().get(text).into_iter().for_each(|d| self.enlarge(d));
+            return self.md.drawings().get(&Source::Diagram(text.to_owned())).into_iter().for_each(|d| self.enlarge(d));
         }
         if let Some((lines, path)) = link.strip_prefix(FILE_LINK).and_then(|l| l.split_once(':')) {
             let lines = refs::lines(&format!(":{lines}")).filter(|_| lines != "0-0");
@@ -1432,7 +1435,8 @@ impl Window {
             "pdf": self.pdf.borrow().as_ref().map(|p| p.state()),
             "memory_label": Some(self.memory.stringValue().to_string()).filter(|t| !t.is_empty()),
             "is_memory_label_cut": self.memory.intrinsicContentSize().width > self.memory.frame().size.width,
-            "diagrams": self.md.diagrams().state(),
+            "diagrams": self.md.drawings().state(),
+            "formulas": self.md.drawings().formulas(),
             "references": self.md.references(self.folder().as_deref()),
             "marked_text": self.marked_text(),
             "find": self.finding_state(),

@@ -26,3 +26,4 @@ objc2-io-surface = "0.3"
 libc = "0.2"
 # Only in the helper program.
 mermaid-svg = "0.8.0"
+mathra = { version = "1.12.0", default-features = false }

@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::doc::Formula;
+
 /// More would take too long to draw.
 const MAX_SHAPES: usize = 20_000;
 
@@ -16,14 +18,21 @@ pub type Color = [u8; 4];
 pub struct Drawing {
     pub width: f32,
     pub height: f32,
+    /// How much of a formula is below the line that its letters stand on.
+    pub depth: f32,
     /// From the bottom up.
     pub shapes: Vec<Shape>,
+    /// The letters that `Shape::Glyph` uses, by number. They count upwards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glyphs: Vec<(u32, Vec<Step>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     Outline(Vec<Step>, Look),
     Label(Label),
+    /// A letter of a formula. Its outline is shared by all places it is used in.
+    Glyph { id: u32, x: f32, y: f32, scale: f32, color: Color },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -109,6 +118,8 @@ impl Drawing {
                         add(label.x + cos * x - sin * y, label.y + sin * x + cos * y, 0.0);
                     }
                 }
+                // Only in formulas, which have no space around them.
+                Shape::Glyph { x, y, .. } => add(*x, *y, 0.0),
             }
         }
         if low.0 > high.0 {
@@ -119,9 +130,36 @@ impl Drawing {
             match shape {
                 Shape::Outline(steps, _) => steps.iter_mut().for_each(|s| *s = shift.step(*s)),
                 Shape::Label(label) => (label.x, label.y) = shift.apply(label.x, label.y),
+                Shape::Glyph { x, y, .. } => (*x, *y) = shift.apply(*x, *y),
             }
         }
         (self.width, self.height) = (high.0 - low.0 + 2.0 * margin, high.1 - low.1 + 2.0 * margin);
+        self.depth = 0.0;
+    }
+
+    /// Makes everything larger or smaller.
+    pub fn scale(&mut self, by: f32) {
+        let matrix = Matrix([by, 0.0, 0.0, by, 0.0, 0.0]);
+        for shape in &mut self.shapes {
+            match shape {
+                Shape::Outline(steps, look) => {
+                    steps.iter_mut().for_each(|s| *s = matrix.step(*s));
+                    look.dash.iter_mut().for_each(|d| *d *= by);
+                    look.width *= by;
+                }
+                Shape::Label(label) => {
+                    (label.x, label.y) = matrix.apply(label.x, label.y);
+                    label.size *= by;
+                }
+                Shape::Glyph { x, y, scale, .. } => {
+                    (*x, *y) = matrix.apply(*x, *y);
+                    *scale *= by;
+                }
+            }
+        }
+        for side in [&mut self.width, &mut self.height, &mut self.depth] {
+            *side *= by;
+        }
     }
 }
 
@@ -129,8 +167,24 @@ impl Drawing {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub is_light: bool,
-    /// Mermaid, one text for each diagram.
-    pub texts: Vec<String>,
+    pub sources: Vec<Source>,
+}
+
+/// What a drawing is made from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Source {
+    /// Mermaid.
+    Diagram(String),
+    Formula(Formula),
+}
+
+impl Source {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Diagram(text) => text,
+            Self::Formula(formula) => &formula.tex,
+        }
+    }
 }
 
 /// Reads the SVG of a diagram. `None` if there is nothing to see in it.
@@ -144,9 +198,9 @@ pub fn read(svg: &str) -> Option<Drawing> {
         reader.tag(&rest[1..end - 1]);
         rest = &rest[end..];
     }
-    let Reader { width, height, shapes, .. } = reader;
+    let Reader { width, height, depth, shapes, glyphs, .. } = reader;
     let is_seen = width > 0.0 && height > 0.0 && !shapes.is_empty() && shapes.len() <= MAX_SHAPES;
-    is_seen.then_some(Drawing { width, height, shapes })
+    is_seen.then_some(Drawing { width, height, depth, shapes, glyphs })
 }
 
 /// Where a tag ends. Its attributes may contain a `>`.
@@ -215,8 +269,13 @@ struct Marker {
 struct Reader {
     width: f32,
     height: f32,
+    depth: f32,
     shapes: Vec<Shape>,
+    glyphs: Vec<(u32, Vec<Step>)>,
     open: Vec<Context>,
+    /// Outlines that are only drawn where something refers to them, by name.
+    defined: HashMap<String, Vec<Step>>,
+    is_defining: bool,
     /// How many open elements are not drawn, such as titles.
     hidden: usize,
     marker: Option<(String, Marker)>,
@@ -268,7 +327,7 @@ impl Reader {
         let (text, is_empty) = text.strip_suffix('/').map_or((text, false), |t| (t, true));
         let end = text.find(char::is_whitespace).unwrap_or(text.len());
         let (name, tag) = (&text[..end], Tag::read(&text[end..]));
-        if matches!(name, "clipPath" | "title" | "desc" | "filter" | "style" | "script" | "mask" | "pattern") || self.hidden > 0 {
+        if matches!(name, "clipPath" | "title" | "desc" | "metadata" | "filter" | "style" | "script" | "mask" | "pattern") || self.hidden > 0 {
             self.hidden += usize::from(!is_empty);
             return;
         }
@@ -293,6 +352,12 @@ impl Reader {
                     colors.push(color);
                 }
             }
+            "defs" => self.is_defining = !is_empty,
+            "path" if self.is_defining && self.marker.is_none() => {
+                let steps = steps_of(name, &tag);
+                self.defined.insert(tag.get("id").unwrap_or("").to_owned(), steps);
+            }
+            "use" => self.place(&tag, &context),
             "text" => {
                 let (x, y) = (tag.number("x").unwrap_or(0.0), tag.number("y").unwrap_or(0.0));
                 self.label = Some((vec![new_label(x, y, &context)], y));
@@ -317,7 +382,7 @@ impl Reader {
 
     fn start(&mut self, tag: &Tag, mut context: Context) {
         if let [x, y, width, height] = tag.numbers("viewBox")[..] {
-            (self.width, self.height) = (width, height);
+            (self.width, self.height, self.depth) = (width, height, y + height);
             context.matrix = Matrix([1.0, 0.0, 0.0, 1.0, -x, -y]);
         }
         self.open.push(context);
@@ -331,6 +396,7 @@ impl Reader {
         self.open.pop();
         match name {
             "marker" => self.markers.extend(self.marker.take()),
+            "defs" => self.is_defining = false,
             "linearGradient" | "radialGradient" => {
                 if let Some((id, colors)) = self.fade.take().filter(|f| !f.1.is_empty()) {
                     let middle = |part: usize| (colors.iter().map(|c| u32::from(c[part])).sum::<u32>() / colors.len() as u32) as u8;
@@ -403,6 +469,27 @@ impl Reader {
             c.matrix = c.matrix.then(Matrix::read(transform));
         }
         c
+    }
+
+    /// Draws an outline that was defined before.
+    fn place(&mut self, tag: &Tag, context: &Context) {
+        let Some(name) = tag.get("href").or(tag.get("xlink:href")).and_then(|h| h.strip_prefix('#')) else { return };
+        let Some(steps) = self.defined.get(name) else { return };
+        let mut context = context.clone();
+        context.matrix = context.matrix.then(Matrix([1.0, 0.0, 0.0, 1.0, tag.number("x").unwrap_or(0.0), tag.number("y").unwrap_or(0.0)]));
+        // The number of a letter in its font.
+        let id = name.rsplit_once("-g").and_then(|(_, n)| n.parse::<u32>().ok());
+        let [a, b, c, d, x, y] = context.matrix.0;
+        let is_upright = b == 0.0 && c == 0.0 && a > 0.0 && a == -d;
+        if let (Some(id), Some(color), true) = (id, look(&context).fill, is_upright && context.stroke.is_none()) {
+            if !self.glyphs.iter().any(|g| g.0 == id) {
+                self.glyphs.push((id, steps.clone()));
+            }
+            self.shapes.push(Shape::Glyph { id, x, y, scale: a, color });
+        } else {
+            let steps = steps.clone();
+            self.outline(steps, tag, &context);
+        }
     }
 
     fn outline(&mut self, steps: Vec<Step>, tag: &Tag, context: &Context) {
@@ -770,6 +857,8 @@ fn color(text: &str) -> Option<Color> {
 /// The names of colors that people use in diagrams.
 const NAMES: &[(&str, [u8; 3])] = &[
     ("black", [0, 0, 0]),
+    // What the text around it has, which is not known here.
+    ("currentcolor", [0, 0, 0]),
     ("white", [255, 255, 255]),
     ("red", [255, 0, 0]),
     ("green", [0, 128, 0]),
@@ -853,7 +942,7 @@ mod tests {
     fn outline(inside: &str) -> (Vec<Step>, Look) {
         match draw(inside).remove(0) {
             Shape::Outline(steps, look) => (steps, look),
-            Shape::Label(l) => panic!("{l:?}"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -939,6 +1028,44 @@ mod tests {
         assert_eq!(text[1].parts.iter().map(|p| (p.is_bold, p.is_italic)).collect::<Vec<_>>(), [(false, false), (true, false), (false, true)]);
         assert_eq!(labels("<text x=\"5\" y=\"6\" transform=\"rotate(-90 5 6)\">up</text>")[0].angle, -90.0);
         assert_eq!(labels("<text x=\"5\" y=\"6\">  </text><title>hint</title>"), []);
+    }
+
+    /// As the library for formulas writes them: 1000 units to the size of the
+    /// letters, which stand at height 0 and count upwards.
+    const FORMULA: &str = "<svg viewBox=\"-10 -800 2000 1100\"><title id=\"t\">E equals</title><metadata><a:source>E = <b>x</b></a:source></metadata><style>svg:root{color:#111}</style>\
+        <defs><path id=\"m-ab12-g77\" d=\"M0 0 L500 0 L500 700 Z\"/><path id=\"other\" d=\"M0 0 L10 0 L10 10 Z\"/></defs>\
+        <g fill=\"currentColor\" stroke=\"none\" transform=\"scale(1,-1)\"><use href=\"#m-ab12-g77\" x=\"100\" y=\"200\"/><use href=\"#m-ab12-g77\" fill=\"red\" transform=\"translate(900 -100) scale(0.5)\"/>\
+        <use href=\"#other\" x=\"1\" y=\"2\"/><rect x=\"0\" y=\"250\" width=\"400\" height=\"40\"/></g><text x=\"0\" y=\"0\" fill=\"transparent\" aria-hidden=\"true\">E = x</text></svg>";
+
+    #[test]
+    fn letters_of_a_formula_are_shared() {
+        let d = read(FORMULA).unwrap();
+        assert_eq!((d.width, d.height, d.depth), (2000.0, 1100.0, 300.0));
+        // Defined once, and only drawn where they are used.
+        assert_eq!(d.glyphs, [(77, vec![Step::Move(0.0, 0.0), Step::Line(500.0, 0.0), Step::Line(500.0, 700.0), Step::Close])]);
+        let black = [0, 0, 0, 255];
+        assert_eq!(d.shapes[..2], [
+            Shape::Glyph { id: 77, x: 110.0, y: 600.0, scale: 1.0, color: black },
+            Shape::Glyph { id: 77, x: 910.0, y: 900.0, scale: 0.5, color: RED },
+        ]);
+        // One without a number, and a line, are like all other shapes.
+        assert!(matches!(&d.shapes[2], Shape::Outline(s, look) if s[0] == Step::Move(11.0, 798.0) && look.fill == Some(black) && look.stroke.is_none()));
+        assert!(matches!(&d.shapes[3], Shape::Outline(s, _) if s[0] == Step::Move(10.0, 550.0) && s[2] == Step::Line(410.0, 510.0)));
+        assert_eq!(d.shapes.len(), 4);
+    }
+
+    #[test]
+    fn a_drawing_can_be_made_smaller() {
+        let mut d = read(FORMULA).unwrap();
+        d.scale(0.01);
+        assert_eq!((d.width, d.height, d.depth), (20.0, 11.0, 3.0));
+        // The letters themselves stay as they are.
+        assert!(matches!(d.shapes[1], Shape::Glyph { id: 77, x, y, scale, .. } if (x - 9.1).abs() < 0.001 && (y - 9.0).abs() < 0.001 && (scale - 0.005).abs() < 0.0001));
+        assert_eq!(d.glyphs[0].1[1], Step::Line(500.0, 0.0));
+        let mut d = read("<svg viewBox=\"0 0 100 100\"><rect width=\"10\" height=\"10\" stroke=\"red\" stroke-width=\"4\" stroke-dasharray=\"2 6\"/><text x=\"50\" y=\"60\" font-size=\"20\">a</text></svg>").unwrap();
+        d.scale(0.5);
+        assert!(matches!(&d.shapes[0], Shape::Outline(s, l) if s[1] == Step::Line(5.0, 0.0) && l.width == 2.0 && l.dash == [1.0, 3.0]));
+        assert!(matches!(&d.shapes[1], Shape::Label(l) if (l.x, l.y, l.size) == (25.0, 30.0, 10.0)));
     }
 
     #[test]

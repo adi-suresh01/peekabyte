@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub blocks: Vec<Block>,
@@ -66,6 +68,24 @@ pub struct Style {
     pub kbd: bool,
     pub sub: bool,
     pub sup: bool,
+    /// A formula, with the dollar signs around it. One that is shown large has none
+    /// and is `code` as well.
+    pub math: bool,
+}
+
+/// A formula in TeX.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Formula {
+    pub tex: String,
+    /// Shown large, and not in a line of text.
+    pub is_display: bool,
+}
+
+impl Span {
+    pub fn formula(&self) -> Option<Formula> {
+        let tex = if self.style.code { &self.text } else { self.text.strip_prefix('$')?.strip_suffix('$')? };
+        self.style.math.then(|| Formula { tex: tex.to_owned(), is_display: self.style.code })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +100,30 @@ impl Document {
     pub fn message(text: &str) -> Self {
         let text = vec![Span { text: text.to_owned(), ..Span::default() }];
         Self { blocks: vec![Block { kind: BlockKind::Paragraph { text, align: Align::Left }, src: 0..0 }], footnotes: None }
+    }
+
+    /// All formulas, in order.
+    pub fn formulas(&self) -> Vec<Formula> {
+        fn look(blocks: &[Block], found: &mut Vec<Formula>) {
+            let spans = |spans: &[Span], found: &mut Vec<Formula>| found.extend(spans.iter().filter_map(Span::formula));
+            for block in blocks {
+                match &block.kind {
+                    BlockKind::Heading { text, .. } | BlockKind::Paragraph { text, .. } => spans(text, found),
+                    BlockKind::Code { lang, text } if is_math(lang.as_deref()) => found.push(Formula { tex: text.clone(), is_display: true }),
+                    BlockKind::Quote(inner) => look(inner, found),
+                    BlockKind::List { items, .. } => items.iter().for_each(|i| look(&i.blocks, found)),
+                    BlockKind::Table { header, rows, .. } => header.iter().chain(rows.iter().flatten()).for_each(|c| spans(c, found)),
+                    BlockKind::Details { summary, body } => {
+                        spans(summary, found);
+                        look(body, found);
+                    }
+                    BlockKind::Code { .. } | BlockKind::Frontmatter(_) | BlockKind::Rule => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(&self.blocks, &mut found);
+        found
     }
 
     /// The texts of all Mermaid diagrams.
@@ -103,6 +147,10 @@ impl Document {
     pub fn plain_text(&self) -> String {
         blocks_text(&self.blocks)
     }
+}
+
+pub fn is_math(lang: Option<&str>) -> bool {
+    lang == Some("math")
 }
 
 pub fn is_diagram(lang: Option<&str>) -> bool {

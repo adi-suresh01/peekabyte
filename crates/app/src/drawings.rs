@@ -1,9 +1,9 @@
-//! Mermaid diagrams on a page. They are drawn as lines and letters right where
-//! they are, so there is no picture of them in memory, and they stay sharp at
-//! any zoom.
+//! Mermaid diagrams and formulas on a page. They are drawn as lines and letters
+//! right where they are, so there is no picture of them in memory, and they stay
+//! sharp at any zoom.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
@@ -25,7 +25,7 @@ use objc2_core_graphics::{
     CGLineJoin, CGPathDrawingMode, kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSIntersectionRect, NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString};
-use wisp_core::drawing::{Anchor, Color, Drawing, Label, Look, Request, Shape, Step};
+use wisp_core::drawing::{Anchor, Color, Drawing, Label, Look, Request, Shape, Source, Step};
 use wisp_core::theme::is_light;
 
 use crate::images::draw_pixels;
@@ -38,15 +38,19 @@ const STRIP: f64 = 128.0;
 /// Longer texts are shown as they are.
 const MAX_TEXT: usize = 100_000;
 
-type Known = HashMap<String, Option<Rc<Drawing>>>;
+type Known = HashMap<Source, Option<Rc<Drawing>>>;
+/// Outlines of the letters in formulas, by their number.
+pub type Glyphs = HashMap<u32, Vec<Step>>;
 
 #[derive(Clone)]
-pub struct Diagrams(Rc<Inner>);
+pub struct Drawings(Rc<Inner>);
 
 struct Inner {
     mtm: MainThreadMarker,
-    /// By their text. `None` for one that can't be drawn.
+    /// `None` for one that can't be drawn.
     known: RefCell<Known>,
+    /// Shared by all formulas.
+    glyphs: RefCell<Glyphs>,
     /// Whether they have the colors of the light theme.
     is_light: std::cell::Cell<bool>,
     on_arrival: OnceCell<Box<dyn Fn()>>,
@@ -55,11 +59,12 @@ struct Inner {
     waiting: std::cell::Cell<usize>,
 }
 
-impl Diagrams {
+impl Drawings {
     pub fn new(mtm: MainThreadMarker) -> Self {
         Self(Rc::new(Inner {
             mtm,
             known: RefCell::default(),
+            glyphs: RefCell::default(),
             is_light: Default::default(),
             on_arrival: OnceCell::new(),
             #[cfg(feature = "drive")]
@@ -72,17 +77,17 @@ impl Diagrams {
         let _ = self.0.on_arrival.set(Box::new(handler));
     }
 
-    /// Gets the diagrams of a page ready, and forgets all others.
-    pub fn prepare(&self, texts: &[&str]) {
+    /// Gets the drawings of a page ready, and forgets all others.
+    pub fn prepare(&self, sources: Vec<Source>) {
         let is_light = is_light();
         let is_other_theme = self.0.is_light.replace(is_light) != is_light;
-        self.0.known.borrow_mut().retain(|text, _| !is_other_theme && texts.contains(&text.as_str()));
-        let mut new: Vec<String> = Vec::new();
-        for text in texts.iter().filter(|t| t.len() <= MAX_TEXT && !self.0.known.borrow().contains_key(**t)) {
-            if !new.iter().any(|n| n == text) {
-                new.push((*text).to_owned());
-            }
-        }
+        let mut known = self.0.known.borrow_mut();
+        let mut wanted: HashSet<&Source> = sources.iter().filter(|s| s.text().len() <= MAX_TEXT).collect();
+        known.retain(|source, _| !is_other_theme && wanted.contains(source));
+        wanted.retain(|source| !known.contains_key(*source));
+        // In the order of the page, each once.
+        let new: Vec<Source> = sources.iter().filter(|s| wanted.remove(s)).cloned().collect();
+        drop(known);
         if new.is_empty() {
             return;
         }
@@ -114,14 +119,14 @@ impl Diagrams {
         }
     }
 
-    pub fn get(&self, text: &str) -> Option<Rc<Drawing>> {
-        self.0.known.borrow().get(text).cloned().flatten()
+    pub fn get(&self, source: &Source) -> Option<Rc<Drawing>> {
+        self.0.known.borrow().get(source).cloned().flatten()
     }
 
-    /// A diagram to put in text.
-    pub fn attachment(&self, drawing: Rc<Drawing>, zoom: f64) -> Retained<NSTextAttachment> {
-        let cell = DiagramCell::alloc(self.0.mtm).set_ivars(CellState { drawing, zoom });
-        let cell: Retained<DiagramCell> = unsafe { msg_send![super(cell), init] };
+    /// A drawing to put in text, `lift` points above the line it stands on.
+    pub fn attachment(&self, drawing: Rc<Drawing>, scale: f64, lift: f64) -> Retained<NSTextAttachment> {
+        let cell = DrawingCell::alloc(self.0.mtm).set_ivars(CellState { drawing, scale, lift, all: self.0.clone() });
+        let cell: Retained<DrawingCell> = unsafe { msg_send![super(cell), init] };
         let attachment = NSTextAttachment::initWithData_ofType(NSTextAttachment::alloc(), None, None);
         let () = unsafe { msg_send![&attachment, setAttachmentCell: &*cell] };
         attachment
@@ -129,6 +134,7 @@ impl Diagrams {
 
     pub fn clear(&self) {
         self.0.known.borrow_mut().clear();
+        self.0.glyphs.borrow_mut().clear();
     }
 
     #[cfg(feature = "drive")]
@@ -136,47 +142,59 @@ impl Diagrams {
         self.0.waiting.get() > 0
     }
 
-    /// Width, height and number of shapes of each.
+    /// How many formulas there are, and how many letters they share.
+    #[cfg(feature = "drive")]
+    pub fn formulas(&self) -> (usize, usize) {
+        let known = self.0.known.borrow();
+        let formulas = known.iter().filter(|(s, d)| matches!(s, Source::Formula(_)) && d.is_some());
+        (formulas.count(), self.0.glyphs.borrow().len())
+    }
+
+    /// Width, height and number of shapes of each diagram.
     #[cfg(feature = "drive")]
     pub fn state(&self) -> Vec<(f32, f32, usize)> {
-        self.0.known.borrow().values().flatten().map(|d| (d.width, d.height, d.shapes.len())).collect()
+        let known = self.0.known.borrow();
+        let diagrams = known.iter().filter(|(s, _)| matches!(s, Source::Diagram(_)));
+        diagrams.filter_map(|(_, d)| d.as_ref()).map(|d| (d.width, d.height, d.shapes.len())).collect()
     }
 }
 
 impl Inner {
-    fn add(&self, drawn: Vec<(String, Option<Drawing>)>) {
-        self.known.borrow_mut().extend(drawn.into_iter().map(|(text, d)| (text, d.map(Rc::new))));
+    fn add(&self, drawn: Vec<(Source, Option<Drawing>)>) {
+        let (mut known, mut glyphs) = (self.known.borrow_mut(), self.glyphs.borrow_mut());
+        for (source, mut drawing) in drawn {
+            glyphs.extend(drawing.iter_mut().flat_map(|d| std::mem::take(&mut d.glyphs)));
+            known.insert(source, drawing.map(Rc::new));
+        }
     }
 }
 
-/// Has a helper program work out how the diagrams look. If one of them makes it
+/// Has a helper program work out how the drawings look. If one of them makes it
 /// fail, it is started again for those after that.
-fn draw(texts: Vec<String>, is_light: bool) -> Vec<(String, Option<Drawing>)> {
-    let mut drawn: Vec<Option<Drawing>> = Vec::with_capacity(texts.len());
-    while drawn.len() < texts.len() {
-        let request = Request { is_light, texts: texts[drawn.len()..].to_vec() };
-        let before = drawn.len();
+fn draw(sources: Vec<Source>, is_light: bool) -> Vec<(Source, Option<Drawing>)> {
+    let mut drawn: Vec<Option<Drawing>> = Vec::with_capacity(sources.len());
+    while drawn.len() < sources.len() {
+        let request = Request { is_light, sources: sources[drawn.len()..].to_vec() };
         if ask(&request, &mut drawn).is_none() {
             break;
         }
         // Got stuck at the next one.
-        if drawn.len() < texts.len() {
+        if drawn.len() < sources.len() {
             drawn.push(None);
         }
-        debug_assert!(drawn.len() > before);
     }
-    drawn.resize(texts.len(), None);
-    texts.into_iter().zip(drawn).collect()
+    drawn.resize(sources.len(), None);
+    sources.into_iter().zip(drawn).collect()
 }
 
 /// Adds the answers that came. `None` if the helper can't be started.
 fn ask(request: &Request, drawn: &mut Vec<Option<Drawing>>) -> Option<()> {
-    let helper = std::env::current_exe().ok()?.with_file_name("wisp-diagram");
+    let helper = std::env::current_exe().ok()?.with_file_name("wisp-draw");
     let mut child = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // It reads all of this before it answers. If it does not, the answers end.
     let _ = child.stdin.take()?.write_all(&serde_json::to_vec(request).ok()?);
     let answers = BufReader::new(child.stdout.take()?).lines();
-    drawn.extend(answers.map_while(|line| serde_json::from_str(&line.ok()?).ok()).take(request.texts.len()));
+    drawn.extend(answers.map_while(|line| serde_json::from_str(&line.ok()?).ok()).take(request.sources.len()));
     let _ = child.wait();
     Some(())
 }
@@ -189,18 +207,21 @@ thread_local! {
 
 pub struct CellState {
     drawing: Rc<Drawing>,
-    zoom: f64,
+    scale: f64,
+    /// How far above the line of the text its own line is.
+    lift: f64,
+    all: Rc<Inner>,
 }
 
 define_class!(
-    /// A diagram on a line of its own, no wider than the space it is in.
+    /// A diagram or a formula, no wider than the space it is in.
     #[unsafe(super(NSTextAttachmentCell))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispDiagramCell"]
+    #[name = "WispDrawingCell"]
     #[ivars = CellState]
-    pub struct DiagramCell;
+    pub struct DrawingCell;
 
-    impl DiagramCell {
+    impl DrawingCell {
         #[unsafe(method(cellSize))]
         fn cell_size(&self) -> NSSize {
             self.size()
@@ -208,31 +229,37 @@ define_class!(
 
         #[unsafe(method(cellBaselineOffset))]
         fn cell_baseline_offset(&self) -> NSPoint {
-            NSPoint::new(0.0, 0.0)
+            NSPoint::new(0.0, self.offset(1.0))
         }
 
         #[unsafe(method(cellFrameForTextContainer:proposedLineFragment:glyphPosition:characterIndex:))]
         fn cell_frame(&self, _: &NSTextContainer, line: NSRect, _: NSPoint, _: usize) -> NSRect {
             let size = self.size();
             let ratio = (line.size.width / size.width).min(1.0);
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.width * ratio, size.height * ratio))
+            NSRect::new(NSPoint::new(0.0, self.offset(ratio)), NSSize::new(size.width * ratio, size.height * ratio))
         }
 
         #[unsafe(method(drawWithFrame:inView:))]
         fn draw(&self, frame: NSRect, _: Option<&NSView>) {
             #[cfg(feature = "drive")]
             let started = std::time::Instant::now();
-            draw_in(&self.ivars().drawing, frame);
+            draw_in(&self.ivars().drawing, &self.ivars().all.glyphs.borrow(), frame);
             #[cfg(feature = "drive")]
             SLOWEST.set(SLOWEST.get().max(started.elapsed()));
         }
     }
 );
 
-impl DiagramCell {
+impl DrawingCell {
     fn size(&self) -> NSSize {
-        let CellState { drawing, zoom } = self.ivars();
-        NSSize::new(f64::from(drawing.width) * zoom, f64::from(drawing.height) * zoom)
+        let CellState { drawing, scale, .. } = self.ivars();
+        NSSize::new(f64::from(drawing.width) * scale, f64::from(drawing.height) * scale)
+    }
+
+    /// Where its lower edge is, above the line of the text.
+    fn offset(&self, ratio: f64) -> f64 {
+        let CellState { drawing, scale, lift, .. } = self.ivars();
+        lift - f64::from(drawing.depth) * scale * ratio
     }
 }
 
@@ -241,7 +268,7 @@ impl DiagramCell {
 /// Lines go through a strip of pixels that is thrown away at once. Drawn on the
 /// page itself, they would be left to the graphics chip, and macOS keeps several
 /// megabytes for that as long as the window is open.
-pub fn draw_in(drawing: &Drawing, frame: NSRect) {
+pub fn draw_in(drawing: &Drawing, glyphs: &Glyphs, frame: NSRect) {
     let Some(page) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
     let needed = NSIntersectionRect(CGContext::clip_bounding_box(Some(&page)), frame);
     let dots = CGContext::convert_size_to_device_space(Some(&page), NSSize::new(1.0, 1.0)).width.abs().max(0.1);
@@ -255,7 +282,7 @@ pub fn draw_in(drawing: &Drawing, frame: NSRect) {
     while top < bottom {
         let height = STRIP.min(bottom - top);
         let strip = NSRect::new(NSPoint::new(left, top), NSSize::new(right - left, height));
-        if let Some(image) = strip_of(drawing, frame, strip, dots) {
+        if let Some(image) = strip_of(drawing, glyphs, frame, strip, dots) {
             draw_pixels(&image, strip);
         }
         top += height;
@@ -263,7 +290,7 @@ pub fn draw_in(drawing: &Drawing, frame: NSRect) {
 }
 
 /// The part of a drawing that is in `strip`, as pixels.
-fn strip_of(drawing: &Drawing, frame: NSRect, strip: NSRect, dots: f64) -> Option<CFRetained<CGImage>> {
+fn strip_of(drawing: &Drawing, glyphs: &Glyphs, frame: NSRect, strip: NSRect, dots: f64) -> Option<CFRetained<CGImage>> {
     let (width, height) = ((strip.size.width * dots).round().max(1.0), (strip.size.height * dots).round().max(1.0));
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
     let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
@@ -276,12 +303,12 @@ fn strip_of(drawing: &Drawing, frame: NSRect, strip: NSRect, dots: f64) -> Optio
     CGContext::scale_ctm(Some(&context), scale, scale);
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&NSGraphicsContext::graphicsContextWithCGContext_flipped(&context, true)));
-    draw_shapes(drawing, &context);
+    draw_shapes(drawing, glyphs, &context);
     NSGraphicsContext::restoreGraphicsState_class();
     CGBitmapContextCreateImage(Some(&context))
 }
 
-fn draw_shapes(drawing: &Drawing, context: &CGContext) {
+fn draw_shapes(drawing: &Drawing, glyphs: &Glyphs, context: &CGContext) {
     let context = Some(context);
     let needed = CGContext::clip_bounding_box(context);
     let (top, bottom) = (needed.origin.y as f32, needed.max().y as f32);
@@ -299,6 +326,15 @@ fn draw_shapes(drawing: &Drawing, context: &CGContext) {
                 if !is_level || (label.y + label.size >= top && label.y - 2.0 * label.size <= bottom) {
                     draw_label(context, label);
                 }
+            }
+            Shape::Glyph { id, x, y, scale, color } => {
+                let Some(steps) = glyphs.get(id) else { continue };
+                CGContext::save_g_state(context);
+                CGContext::translate_ctm(context, (*x).into(), (*y).into());
+                // Letters count upwards.
+                CGContext::scale_ctm(context, (*scale).into(), -f64::from(*scale));
+                draw_outline(context, steps, &Look { fill: Some(*color), ..Look::default() });
+                CGContext::restore_g_state(context);
             }
         }
     }

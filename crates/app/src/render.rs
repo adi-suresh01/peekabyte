@@ -21,14 +21,14 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString, ns_string,
 };
-use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style, is_diagram};
-use wisp_core::drawing::Drawing;
+use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, Formula, ImageRef, ListItem, Span, Style, is_diagram, is_math};
+use wisp_core::drawing::{Drawing, Source};
 use wisp_core::highlight::{TokenKind, highlight};
 use wisp_core::kind::{Target, resolve_image, resolve_link};
 use wisp_core::refs::{Reference, parse as parse_reference};
 use wisp_core::theme::{Rgba, theme};
 
-use crate::diagrams::Diagrams;
+use crate::drawings::Drawings;
 use crate::images::{Images, attachment};
 use crate::text_box::{BoxLook, TextBox};
 
@@ -49,7 +49,7 @@ const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
 pub const MARKER_START: &str = "\u{200b}\t";
 /// Attribute on the line break that ends a table cell with another to its right.
 pub const CELL_END: &str = "WispCellEnd";
-/// Attribute on a diagram, holding the text it was made from.
+/// Attribute on a diagram or a formula, holding the text it was made from.
 pub const SOURCE: &str = "WispSource";
 /// Links to a file that the document names in code start with this, followed by
 /// the lines, as in `4-9`, a colon and the path.
@@ -66,7 +66,7 @@ pub struct RenderOptions<'a> {
     /// Folder of the document, which images are relative to.
     pub base_dir: &'a Path,
     pub images: &'a Images,
-    pub diagrams: &'a Diagrams,
+    pub drawings: &'a Drawings,
 }
 
 pub struct Rendered {
@@ -236,6 +236,9 @@ impl<'a> Renderer<'a> {
     fn spans(&mut self, spans: &[Span], look: Look) {
         for span in spans {
             let start = self.len;
+            if self.formula(span, look) {
+                continue;
+            }
             let text = match &span.image {
                 Some(image) if self.image(image) => {
                     if let Some(link) = &span.link {
@@ -259,7 +262,7 @@ impl<'a> Renderer<'a> {
     /// The file that a piece of text names.
     fn name_in(&self, span: &Span) -> Option<Named> {
         match &span.link {
-            None if span.style.code => parse_reference(&span.text).map(Named::Code),
+            None if span.style.code && !span.style.math => parse_reference(&span.text).map(Named::Code),
             Some(link) if span.image.is_none() && !link.starts_with(DETAILS_LINK) => match resolve_link(link, self.options.base_dir) {
                 // One that starts with a slash is often meant for a website.
                 Target::File { path, .. } if !link.starts_with('/') => Some(Named::Link(path)),
@@ -267,6 +270,33 @@ impl<'a> Renderer<'a> {
             },
             _ => None,
         }
+    }
+
+    /// Adds a formula in a line of text. Returns false if there is none to show.
+    fn formula(&mut self, span: &Span, look: Look) -> bool {
+        let Some(formula) = span.formula() else { return false };
+        let sign = if formula.is_display { "$$" } else { "$" };
+        let text = format!("{sign}{}{sign}", formula.tex);
+        let Some(drawing) = self.options.drawings.get(&Source::Formula(formula)) else { return false };
+        let scale = look.size / BODY_SIZE * self.zoom;
+        let font = self.font(look.size, look.weight, false, false);
+        // On the same line as the letters around it.
+        let lift = self.lift(&font, look);
+        let height = f64::from(drawing.height) * scale;
+        let start = self.len;
+        self.push("\u{fffc}");
+        self.set(start, unsafe { NSFontAttributeName }, &font);
+        self.set(start, unsafe { NSAttachmentAttributeName }, &self.options.drawings.attachment(drawing, scale, lift));
+        self.set(start, &NSString::from_str(SOURCE), &NSString::from_str(&text));
+        // Lines only grow for those that do not fit.
+        self.has_image |= height > look.line_height * self.zoom;
+        true
+    }
+
+    /// How far letters are raised to be in the middle of their line.
+    fn lift(&self, font: &NSFont, look: Look) -> f64 {
+        let natural = font.ascender() - font.descender() + font.leading();
+        ((look.line_height * self.zoom - natural) / 2.0).max(0.0)
     }
 
     /// Adds an image. Returns false if there is none to show.
@@ -284,13 +314,12 @@ impl<'a> Renderer<'a> {
     }
 
     fn style(&mut self, start: usize, span: &Span, look: Look) {
-        let Style { bold, italic, strike, code, kbd, sub, sup } = span.style;
+        let Style { bold, italic, strike, code, kbd, sub, sup, math: _ } = span.style;
         let weight = if bold { Weight::Bold } else { look.weight };
         let small = sub || sup;
         let size = if small { look.size * 0.75 } else { look.size };
         let font = self.font(size, weight, italic, code);
-        let natural = font.ascender() - font.descender() + font.leading();
-        let mut lift = ((look.line_height * self.zoom - natural) / 2.0).max(0.0);
+        let mut lift = self.lift(&font, look);
         if small {
             lift += look.size * self.zoom * if sup { 0.2 } else { -0.2 };
         }
@@ -318,15 +347,21 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Adds a diagram in place of its text.
-    fn diagram(&mut self, drawing: Rc<Drawing>, text: &str, place: &Place) {
+    /// Adds a diagram or a large formula in place of its text.
+    fn drawing(&mut self, drawing: Rc<Drawing>, source: &Source, place: &Place) {
         let start = self.len;
         let look = Look { align: Align::Center, ..BODY };
         self.push("\u{fffc}");
-        self.set(start, unsafe { NSAttachmentAttributeName }, &self.options.diagrams.attachment(drawing, self.zoom));
-        self.set(start, &NSString::from_str(SOURCE), &NSString::from_str(&format!("```mermaid\n{text}\n```")));
-        self.set(start, unsafe { NSLinkAttributeName }, &NSString::from_str(&format!("{DIAGRAM_LINK}{text}")));
-        self.set(start, unsafe { NSToolTipAttributeName }, ns_string!("Click to see it large"));
+        self.set(start, unsafe { NSAttachmentAttributeName }, &self.options.drawings.attachment(drawing, self.zoom, 0.0));
+        let text = match source {
+            Source::Diagram(text) => {
+                self.set(start, unsafe { NSLinkAttributeName }, &NSString::from_str(&format!("{DIAGRAM_LINK}{text}")));
+                self.set(start, unsafe { NSToolTipAttributeName }, ns_string!("Click to see it large"));
+                format!("```mermaid\n{text}\n```")
+            }
+            Source::Formula(formula) => format!("$$\n{}\n$$", formula.tex),
+        };
+        self.set(start, &NSString::from_str(SOURCE), &NSString::from_str(&text));
         self.push("\n");
         let font = self.font(BODY_SIZE, Weight::Regular, false, false);
         self.set(start, unsafe { NSFontAttributeName }, &font);
@@ -335,11 +370,16 @@ impl<'a> Renderer<'a> {
     }
 
     fn code(&mut self, lang: Option<&str>, text: &str, place: &Place) {
-        if is_diagram(lang)
-            && let Some(drawing) = self.options.diagrams.get(text)
+        let source = if is_diagram(lang) {
+            Some(Source::Diagram(text.to_owned()))
+        } else {
+            is_math(lang).then(|| Source::Formula(Formula { tex: text.to_owned(), is_display: true }))
+        };
+        if let Some(source) = source
+            && let Some(drawing) = self.options.drawings.get(&source)
         {
             let place = &self.lone_marker(place);
-            return self.diagram(drawing, text, place);
+            return self.drawing(drawing, &source, place);
         }
         let place = &self.lone_marker(place);
         let look_of_box = BoxLook {
