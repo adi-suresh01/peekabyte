@@ -997,11 +997,8 @@ impl Window {
         let result = match &*self.pdf.borrow() {
             None => self.md.text().trim().replace(' ', "_"),
             Some(pdf) => {
-                for share in [0.0, 0.5, 1.0] {
-                    pdf.scroll_to(share);
-                    self.ns.displayIfNeeded();
-                }
-                format!("{}_pages{}", pdf.state()["pages"], if pdf.is_incomplete { "_incomplete" } else { "" })
+                let blank = [0.0, 0.5, 1.0].iter().filter(|share| !pdf.draws_something(**share)).count();
+                format!("{}_pages{}_{blank}_blank", pdf.state()["pages"], if pdf.is_incomplete { "_incomplete" } else { "" })
             }
         };
         self.drop_pdf();

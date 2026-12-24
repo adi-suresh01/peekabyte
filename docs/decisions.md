@@ -60,6 +60,15 @@ costs. Where nothing is said about VS Code, Wisp does the same.
   return, as before 2001, count as one line.
 - The light theme is VS Code's Light Modern. Dark stays the default.
 
+## PDFs (trial)
+
+- They can be looked at, zoomed and scrolled. Text can't be selected, copied or found,
+  and links do not react.
+- Form fields, marked text and notes are not drawn, and a message says so. macOS only
+  draws them in PDFKit, which keeps up to 190 MB after a file is closed.
+- Files with a password are refused.
+- Large scans scroll at about 35 pictures per second, all else at 60.
+
 ## Saving
 
 - A save writes a new file and puts it in place of the old one, so a crash never
@@ -86,7 +95,7 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 - Only documents, media and web links are handed to macOS, after following links and
   aliases. Everything else is shown as text or refused.
 - Drives formatted as ExFAT or FAT mark every file as a program, so documents such as
-  PDFs on them are refused.
+  Word files on them are refused.
 - A link to a heading that does not exist does nothing. `page.md?plain=1` is not found.
 
 ## Sidebar

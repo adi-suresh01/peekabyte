@@ -66,6 +66,9 @@ pub struct State {
     spare: RefCell<Option<Picture>>,
     /// Counts what was drawn, to notice a pause.
     drawn: Cell<u64>,
+    /// How long each picture took, in milliseconds.
+    #[cfg(feature = "drive")]
+    took: RefCell<Vec<f64>>,
 }
 
 define_class!(
@@ -207,6 +210,8 @@ impl PdfPages {
 
     /// Makes the picture of what can be seen, from the last one if possible.
     fn paint(&self, canvas: &Canvas) {
+        #[cfg(feature = "drive")]
+        let started = std::time::Instant::now();
         let state = self.ivars();
         let (frame, dots) = (canvas.frame(), self.window().map_or(1.0, |w| w.backingScaleFactor()));
         let pixels = |points: f64| (points * dots).round() as isize;
@@ -236,6 +241,8 @@ impl PdfPages {
         if footprint() > state.base.get() + CACHE {
             state.doc.borrow_mut().take();
         }
+        #[cfg(feature = "drive")]
+        state.took.borrow_mut().push(started.elapsed().as_secs_f64() * 1000.0);
         self.rest_soon();
     }
 
@@ -383,6 +390,8 @@ impl PdfView {
             shown: RefCell::default(),
             spare: RefCell::default(),
             drawn: Cell::default(),
+            #[cfg(feature = "drive")]
+            took: RefCell::default(),
         };
         let pages: Retained<PdfPages> = unsafe { msg_send![super(PdfPages::alloc(mtm).set_ivars(state)), initWithFrame: frame] };
         let canvas: Retained<Canvas> = unsafe { msg_send![Canvas::alloc(mtm), initWithFrame: frame] };
@@ -438,6 +447,12 @@ impl PdfView {
         self.go_to(place);
     }
 
+    /// Forgets how long pictures took so far.
+    #[cfg(feature = "drive")]
+    pub fn time_again(&self) {
+        self.pages.ivars().took.borrow_mut().clear();
+    }
+
     #[cfg(feature = "drive")]
     pub fn scroll_by(&self, points: f64) {
         self.pages.scroll_by(points);
@@ -449,13 +464,32 @@ impl PdfView {
         self.pages.scrollPoint(NSPoint::new(0.0, (height * share).round()));
     }
 
+    /// Draws a part right away, and tells whether anything is on the paper there.
+    #[cfg(feature = "drive")]
+    pub fn draws_something(&self, share: f64) -> bool {
+        self.scroll_to(share);
+        self.pages.paint(self.pages.ivars().canvas.get().expect("made in new"));
+        let shown = self.pages.ivars().shown.borrow();
+        let picture = &shown.as_ref().expect("just drawn").picture;
+        let (plain, paper) = (theme().content_bg, theme().paper);
+        let name = |c: Rgba| format!("{:02x}{:02x}{:02x}", c.0, c.1, c.2);
+        let (plain, paper) = (name(plain), name(paper));
+        let mut places = (0..picture.height).step_by(3).flat_map(|y| (0..picture.width).step_by(5).map(move |x| (x, y)));
+        places.any(|(x, y)| ![&plain, &paper].contains(&&picture.color_at(x, y)))
+    }
+
     #[cfg(feature = "drive")]
     pub fn state(&self) -> serde_json::Value {
         let state = self.pages.ivars();
         let shown = state.shown.borrow();
         let pages = state.pages.borrow();
         let (seen, all) = (self.pages.visibleRect(), self.pages.frame().size);
+        let mut took = state.took.borrow().clone();
+        took.sort_by(f64::total_cmp);
         serde_json::json!({
+            "pictures": took.len(),
+            "median_ms": took.get(took.len() / 2),
+            "slow_ms": took.get(took.len() * 95 / 100),
             "pages": pages.count(),
             "page": Pages::page_of(self.place()),
             "scale": pages.scale,

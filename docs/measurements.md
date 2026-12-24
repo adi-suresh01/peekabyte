@@ -99,3 +99,30 @@ A 4 GB log that grew by a line five times cost 0.12 seconds of processor time.
 All 13,974 markdown files on the author's Desktop were parsed and laid out without
 a crash. The slowest, a table with 10,000 cells, took 2 seconds, and every other
 file less than 0.3.
+
+## Trial: PDFs in the app
+
+Footprint in MB, window of 1200x800 with the sidebar on the built-in Retina screen,
+read 4 seconds after the last action. An empty window takes 19 to 21.
+
+| | Open | After going through it | Closed again | Most, while moving | One scroll step |
+|---|---|---|---|---|---|
+| 300 pages of text | 20.7 | 20.5 | 27.4 | 45 | 10 ms |
+| 48 scanned pages, 64 MB file | 27.3 | 27.4 | 25.9 | 84 | 28 ms |
+| 20 pages of dense drawings | 25.3 | 25.1 | 25.7 | 50 | 13 ms |
+
+How it got there, for the scans after going through all of them, in a smaller window:
+
+| Version | MB |
+|---|---|
+| Apple's PDFKit | 486, and 190 after closing |
+| Drawing each page with Core Graphics | 540 |
+| The same, opening the document again for each drawing | 36 to 67 |
+| One shared picture of what is on screen, document closed at rest | 32 |
+
+After that, a picture without margins and with one byte per pixel for pages without
+colors saved another 10 MB in a window of normal size.
+
+All 553 PDFs on the author's Desktop were opened and drawn at the start, middle and
+end. 551 were shown, one needs a password and one is an empty file. The median took
+22 ms and the slowest 209, and memory never went above 38 MB.
