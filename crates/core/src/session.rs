@@ -14,11 +14,13 @@ pub struct Session {
     pub windows: Vec<WindowState>,
     pub zoom: f64,
     pub appearance: Appearance,
+    /// Whether the title bar leaves out how much memory the app takes.
+    pub hides_memory: bool,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { windows: Vec::new(), zoom: 1.0, appearance: Appearance::default() }
+        Self { windows: Vec::new(), zoom: 1.0, appearance: Appearance::default(), hides_memory: false }
     }
 }
 
@@ -78,7 +80,7 @@ mod tests {
             sidebar_visible: false,
             expanded: vec!["/x/docs".into()],
         };
-        let session = Session { windows: vec![window], zoom: 1.2, appearance: Appearance::Light };
+        let session = Session { windows: vec![window], zoom: 1.2, appearance: Appearance::Light, hides_memory: true };
         session.save(&dir).unwrap();
         assert_eq!(Session::load(&dir), session);
         // An older or newer version of the app may know other fields.

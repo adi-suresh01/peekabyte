@@ -1681,3 +1681,73 @@ fn a_pdf_that_forbids_copying_is_respected() {
     let s = folder.drive("open a.pdf\nfocus-content\npress-select-all\npdf-copy");
     assert_eq!((&s["clipboard_text"], s["notice"].as_str()), (&Value::Null, Some("This PDF does not allow copying")));
 }
+
+/// A document that names files in a few ways, and most of these files.
+fn naming() -> Folder {
+    let code: String = (1..=400).map(|i| format!("line {i}\n")).collect();
+    let text = "See `src/main.rs:300-302`, `find.rs`, `src/old.rs` and `Node.js`.\n\n\
+        [link](../src/main.rs#L200) [other](../src/main.rs:7) [gone](gone.md) [web](https://example.com/x.md)\n\n`long.md:900`";
+    let long: String = (1..=500).map(|i| format!("Paragraph {i}\n\n")).collect();
+    Folder::new(&[("docs/a.md", text), ("src/main.rs", &code), ("deep/er/find.rs", "found"), ("docs/long.md", &long)])
+}
+
+fn references(s: &Value) -> Vec<(&str, &str)> {
+    let all = s["references"].as_array().unwrap();
+    all.iter().map(|r| (r[0].as_str().unwrap(), r[1].as_str().unwrap())).collect()
+}
+
+#[test]
+fn files_named_in_a_document_are_found_or_marked() {
+    let folder = naming();
+    let s = folder.drive("folder .\nopen docs/a.md\nwait-references");
+    assert_eq!(references(&s), [
+        ("src/main.rs:300-302", "src/main.rs"), ("find.rs", "deep/er/find.rs"), ("src/old.rs", "missing"), ("Node.js", "unknown"),
+        ("link", "src/main.rs"), ("other", "src/main.rs"), ("gone", "missing"), ("long.md:900", "docs/long.md"),
+    ]);
+    // The words stay the same.
+    assert!(s["text"].as_str().unwrap().starts_with("See src/main.rs:300-302, find.rs, src/old.rs and Node.js."));
+    // The file is there when one comes back to the window, and then it is gone again.
+    let s = folder.drive("folder .\nopen docs/a.md\nwait-references\nwrite src/old.rs x\nfocus-window\nwait-references");
+    assert_eq!(references(&s)[2], ("src/old.rs", "src/old.rs"));
+    let s = folder.drive("folder .\nopen docs/a.md\nwait-references\ndelete src/old.rs\nfocus-window\nwait-references");
+    assert_eq!(references(&s)[2], ("src/old.rs", "missing"));
+}
+
+#[test]
+fn a_file_named_in_a_document_opens_at_its_line() {
+    let folder = naming();
+    let run = |script: &str| folder.drive(&format!("resize 1000 700\nfolder .\nopen docs/a.md\nwait-references\n{script}"));
+    let s = run("click-link 0");
+    assert_eq!((names(&s), s["marked_text"].as_str(), s["find"]["on_screen"].as_bool()), (vec!["a.md", "main.rs"], Some("line 300\nline 301\nline 302"), Some(true)));
+    // The search bar has nothing to do with it.
+    assert_eq!(s["find"]["open"], false);
+    assert_eq!(run("click-link 1")["text"].as_str().unwrap().trim(), "found");
+    // Links are followed the same way.
+    assert_eq!(run("click-link 2")["marked_text"], "line 200");
+    assert_eq!(run("click-link 3")["marked_text"], "line 7");
+    // The file may be open already, somewhere else in it.
+    assert_eq!(run("open src/main.rs\nactivate docs/a.md\nwait-references\nclick-link 0")["marked_text"], "line 300\nline 301\nline 302");
+    // A page has no lines, so it goes to that part of it.
+    let s = run("click-link 6");
+    assert!(names(&s).contains(&"long.md") && s["scroll"].as_f64().unwrap() > 5000.0, "{}", s["scroll"]);
+    // Escape and typing take the mark away.
+    assert_eq!(run("click-link 0\nfocus-content\npress-escape")["marked_text"], Value::Null);
+    assert_eq!(run("click-link 0\ncursor 0\ntype x")["marked_text"], Value::Null);
+    // It is not mixed up with an earlier search.
+    let s = run("find\nfind-type see\nfind-key escape\nclick-link 0\nzoom in");
+    assert_eq!(s["marked_text"], "line 300\nline 301\nline 302");
+}
+
+#[test]
+fn the_window_shows_what_memory_it_takes() {
+    let folder = Folder::new(&[("a.md", "text")]).remembering();
+    let s = folder.drive("open a.md\ncount-memory");
+    let label = s["memory_label"].as_str().unwrap();
+    let mb: f64 = label.strip_suffix(" MB").unwrap().parse().unwrap();
+    assert!((mb - s["footprint_mb"].as_f64().unwrap()).abs() < 25.0 && mb > 5.0, "{label}");
+    assert_eq!(s["is_memory_label_cut"], false);
+    // It can be put away, also for the next session.
+    assert_eq!(folder.drive("toggle-memory\ncount-memory\nwait 50")["memory_label"], Value::Null);
+    assert_eq!(folder.drive("count-memory")["memory_label"], Value::Null);
+    assert!(folder.drive("toggle-memory\ncount-memory")["memory_label"].is_string());
+}

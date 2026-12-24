@@ -41,14 +41,16 @@ use std::time::Instant;
 use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOff,
     NSControlStateValueOn, NSMenuItem, NSWindow, NSWindowDelegate,
 };
 #[cfg(not(feature = "drive"))]
 use objc2_foundation::NSUserDefaults;
-use objc2_foundation::{NSArray, NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol, NSURL, ns_string};
+use objc2_foundation::{
+    NSArray, NSDate, NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSTimer, NSURL, ns_string,
+};
 use wisp_core::kind::window_for;
 use wisp_core::session::{Session, WindowState};
 use wisp_core::theme::{Appearance, set_light};
@@ -66,6 +68,7 @@ pub struct AppState {
     waiting: RefCell<Option<Vec<PathBuf>>>,
     zoom_percent: Cell<i32>,
     appearance: Cell<Appearance>,
+    hides_memory: Cell<bool>,
     #[cfg(feature = "drive")]
     driver: RefCell<Option<drive::Driver>>,
 }
@@ -84,6 +87,15 @@ define_class!(
         fn should_close(&self, ns: &NSWindow) -> bool {
             let window = self.ivars().windows.borrow().iter().find(|w| w.is(ns)).cloned();
             window.is_none_or(|w| w.may_close_all())
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self, notification: &NSNotification) {
+            let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
+            let window = self.ivars().windows.borrow().iter().find(|w| ns.as_ref().is_some_and(|ns| w.is(ns))).cloned();
+            if let Some(window) = window {
+                window.came_back();
+            }
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -243,7 +255,19 @@ define_class!(
             self.update_theme();
         }
 
-        /// Puts a check mark next to the theme in use.
+        #[unsafe(method(toggleMemory:))]
+        fn toggle_memory(&self, _: Option<&AnyObject>) {
+            self.ivars().hides_memory.set(!self.ivars().hides_memory.get());
+            self.count_memory();
+            support::session_changed();
+        }
+
+        #[unsafe(method(memoryTick:))]
+        fn memory_tick(&self, _: &NSTimer) {
+            self.count_memory();
+        }
+
+        /// Puts a check mark next to the theme in use, and to what is on show.
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
             let theme = match item.action() {
@@ -252,8 +276,12 @@ define_class!(
                 Some(a) if a == sel!(useSystemTheme:) => Some(Appearance::System),
                 _ => None,
             };
-            if let Some(theme) = theme {
-                let is_on = theme == self.ivars().appearance.get();
+            let is_on = if item.action() == Some(sel!(toggleMemory:)) {
+                Some(!self.ivars().hides_memory.get())
+            } else {
+                theme.map(|t| t == self.ivars().appearance.get())
+            };
+            if let Some(is_on) = is_on {
                 item.setState(if is_on { NSControlStateValueOn } else { NSControlStateValueOff });
             }
             true
@@ -288,7 +316,7 @@ define_class!(
     #[cfg(feature = "drive")]
     impl AppDelegate {
         #[unsafe(method(driveTick:))]
-        fn drive_tick(&self, timer: &objc2_foundation::NSTimer) {
+        fn drive_tick(&self, timer: &NSTimer) {
             drive::tick(self, timer);
         }
     }
@@ -305,6 +333,7 @@ impl AppDelegate {
             waiting: RefCell::new(Some(Vec::new())),
             zoom_percent: Cell::new(100),
             appearance: Cell::default(),
+            hides_memory: Cell::default(),
             #[cfg(feature = "drive")]
             driver: RefCell::default(),
         };
@@ -318,6 +347,7 @@ impl AppDelegate {
         let session = support::dir().map(Session::load).unwrap_or_default();
         self.ivars().zoom_percent.set(((session.zoom * 100.0).round() as i32).clamp(50, 300));
         self.ivars().appearance.set(session.appearance);
+        self.ivars().hides_memory.set(session.hides_memory);
         self.update_theme();
         // macOS tells every app when its look changes.
         unsafe {
@@ -356,6 +386,7 @@ impl AppDelegate {
         for path in paths {
             self.open_path(&path);
         }
+        self.count_memory_from_now_on();
         // Test runs stay in the background so they do not steal the keyboard.
         #[cfg(not(feature = "drive"))]
         NSApplication::sharedApplication(mtm).activate();
@@ -409,7 +440,7 @@ impl AppDelegate {
         // The last window has just closed, and was noted before that.
         if let Some(dir) = support::dir().filter(|_| !windows.is_empty()) {
             let zoom = f64::from(self.ivars().zoom_percent.get()) / 100.0;
-            let _ = Session { windows, zoom, appearance: self.ivars().appearance.get() }.save(dir);
+            let _ = Session { windows, zoom, appearance: self.ivars().appearance.get(), hides_memory: self.ivars().hides_memory.get() }.save(dir);
         }
     }
 
@@ -436,6 +467,30 @@ impl AppDelegate {
         self.ivars().appearance.set(appearance);
         self.update_theme();
         support::session_changed();
+    }
+
+    /// Keeps the number in the title bar right. The first one is a few seconds
+    /// late, because macOS takes much more while it sets up the graphics of an app.
+    fn count_memory_from_now_on(&self) {
+        let timer = unsafe {
+            NSTimer::initWithFireDate_interval_target_selector_userInfo_repeats(
+                NSTimer::alloc(),
+                &NSDate::dateWithTimeIntervalSinceNow(5.0),
+                2.0,
+                self,
+                sel!(memoryTick:),
+                None,
+                true,
+            )
+        };
+        // It can wait until the computer is awake for something else.
+        timer.setTolerance(1.0);
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    }
+
+    fn count_memory(&self) {
+        let bytes = (!self.ivars().hides_memory.get()).then(memory::footprint);
+        self.ivars().windows.borrow().iter().for_each(|w| w.show_memory(bytes));
     }
 
     /// Draws everything again if the theme is not the one in use.

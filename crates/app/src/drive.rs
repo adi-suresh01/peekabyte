@@ -351,6 +351,17 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             window.sidebar().start_name(&place(path), command == "type-new");
             window.sidebar().finish_name(Some(name));
         }
+        "count-memory" => app.count_memory(),
+        "toggle-memory" => {
+            let () = unsafe { msg_send![app, toggleMemory: None::<&AnyObject>] };
+        }
+        "wait-references" => {
+            if window.is_checking_references() {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            }
+        }
+        // As when one comes back from another app.
+        "focus-window" => window.came_back(),
         // These act behind the app's back, as another program would.
         "write" | "move" | "copy-over" => {
             let (first, second) = arg.split_once(' ').expect("takes two arguments");
@@ -425,6 +436,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 let dirty = tabs.iter().any(|t| t["dirty"] == true);
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
+            state["footprint_mb"] = (crate::memory::footprint() >> 20).into();
             state["most_mb"] = app.ivars().driver.borrow().as_ref().map(|d| d.most >> 20).into();
             let mut steps = app.ivars().driver.borrow().as_ref().map_or_else(Vec::new, |d| d.steps.clone());
             steps.sort_unstable();

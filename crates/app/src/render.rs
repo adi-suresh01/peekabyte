@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -22,7 +22,8 @@ use objc2_foundation::{
 };
 use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style};
 use wisp_core::highlight::{TokenKind, highlight};
-use wisp_core::kind::resolve_image;
+use wisp_core::kind::{Target, resolve_image, resolve_link};
+use wisp_core::refs::{Reference, parse as parse_reference};
 use wisp_core::theme::{Rgba, theme};
 
 use crate::images::{Images, attachment};
@@ -45,6 +46,9 @@ const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
 pub const MARKER_START: &str = "\u{200b}\t";
 /// Attribute on the line break that ends a table cell with another to its right.
 pub const CELL_END: &str = "WispCellEnd";
+/// Links to a file that the document names in code start with this, followed by
+/// the lines, as in `4-9`, a colon and the path.
+pub const FILE_LINK: &str = "wisp-file:";
 /// Links that open and close a section start with this.
 pub const DETAILS_LINK: &str = "wisp-details:";
 
@@ -63,6 +67,15 @@ pub struct Rendered {
     /// Where headings and footnotes are, by link name.
     pub anchors: Vec<(String, usize)>,
     pub tables: Vec<TableFit>,
+    /// Files that the document names, and where.
+    pub named: Vec<(NSRange, Named)>,
+}
+
+/// A file that a document names in code, or links to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Named {
+    Code(Reference),
+    Link(PathBuf),
 }
 
 /// Ties a top-level block in the text view to its markdown source.
@@ -78,7 +91,7 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
     r.blocks(&doc.blocks[..body], &Place::default(), Some(&mut places));
     r.in_footnotes = true;
     r.blocks(&doc.blocks[body..], &Place::default(), Some(&mut places));
-    Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables }
+    Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables, named: r.named }
 }
 
 pub fn color(c: Rgba) -> Retained<NSColor> {
@@ -130,6 +143,7 @@ struct Renderer<'a> {
     colors: HashMap<(u8, u8, u8, u8), Retained<NSColor>>,
     anchors: Vec<(String, usize)>,
     tables: Vec<TableFit>,
+    named: Vec<(NSRange, Named)>,
     /// The next list is the footnotes, whose items links can point to.
     in_footnotes: bool,
     /// Whether the paragraph being written holds an image.
@@ -147,6 +161,7 @@ impl<'a> Renderer<'a> {
             colors: HashMap::new(),
             anchors: Vec::new(),
             tables: Vec::new(),
+            named: Vec::new(),
             in_footnotes: false,
             has_image: false,
             options,
@@ -227,6 +242,22 @@ impl<'a> Renderer<'a> {
             // A line separator breaks the line without starting a new paragraph.
             self.push(&text.replace('\n', "\u{2028}"));
             self.style(start, span, look);
+            if let Some(named) = self.name_in(span) {
+                self.named.push((NSRange::new(start, self.len - start), named));
+            }
+        }
+    }
+
+    /// The file that a piece of text names.
+    fn name_in(&self, span: &Span) -> Option<Named> {
+        match &span.link {
+            None if span.style.code => parse_reference(&span.text).map(Named::Code),
+            Some(link) if span.image.is_none() && !link.starts_with(DETAILS_LINK) => match resolve_link(link, self.options.base_dir) {
+                // One that starts with a slash is often meant for a website.
+                Target::File { path, .. } if !link.starts_with('/') => Some(Named::Link(path)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

@@ -7,6 +7,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSTextView;
 use objc2_foundation::NSRange;
 use wisp_core::find::{Finder, in_utf16};
+use wisp_core::lines::Lines;
 
 use super::Window;
 use crate::find_bar::{FindBar, FindEvent};
@@ -27,6 +28,9 @@ pub struct Finding {
     origin: Cell<usize>,
     /// Matches are marked without the bar, because a search led here.
     is_marked: Cell<bool>,
+    /// Lines that are marked because a link led here. They have nothing to do
+    /// with what was looked for.
+    lines: Cell<Option<(u32, u32)>>,
 }
 
 #[cfg(feature = "drive")]
@@ -50,6 +54,7 @@ impl Window {
 
     /// Opens the bar, or gives it the keyboard if it is open.
     pub fn find(&self, replace: bool) {
+        self.finding.lines.set(None);
         let replaces = replace && self.editor.borrow().as_ref().is_some_and(|e| e.text_view().isEditable());
         let open = self.finding.bar.borrow().clone();
         // What is selected is likely what to look for.
@@ -115,6 +120,9 @@ impl Window {
         let bar = self.finding.bar.borrow().clone();
         if let Some(bar) = &bar {
             *self.finding.query.borrow_mut() = bar.query();
+        }
+        if bar.is_none() && let Some(lines) = self.finding.lines.get() {
+            return self.show_lines(lines, go);
         }
         if self.pdf.borrow().is_some() {
             return self.look_in_pdf(if go { Go::There } else { Go::Nowhere });
@@ -190,6 +198,7 @@ impl Window {
 
     /// Goes to the next match, or to the one before.
     pub fn find_step(&self, by: isize) {
+        self.finding.lines.set(None);
         if self.finding.query.borrow().is_empty() {
             return self.find(false);
         }
@@ -237,6 +246,7 @@ impl Window {
             bar.set_query(query);
         }
         *self.finding.query.borrow_mut() = query.to_owned();
+        self.finding.lines.set(None);
         self.finding.is_marked.set(true);
         self.look(false);
         let Some((view, layout)) = self.searchable() else { return };
@@ -249,8 +259,35 @@ impl Window {
         self.update_count();
     }
 
+    /// Marks some lines of raw text, counted from 1, and goes there.
+    pub(super) fn mark_lines(&self, lines: (u32, u32)) {
+        self.finding.is_marked.set(true);
+        self.finding.lines.set(Some(lines));
+        self.show_lines(lines, true);
+    }
+
+    fn show_lines(&self, (from, to): (u32, u32), go: bool) {
+        let Some((view, layout)) = self.searchable().filter(|_| self.editor.borrow().is_some()) else { return };
+        let lines = Lines::new(&view.string().to_string());
+        // The text can be shorter than it was when it was named.
+        let last = lines.count() - 1;
+        let (from, to) = ((from as usize - 1).min(last), (to as usize - 1).min(last));
+        let start = lines.start(from).unwrap_or(0);
+        // With the break at the end, the mark goes all the way across.
+        let end = lines.start(to + 1).unwrap_or(view.string().length());
+        let piece = (start as u32, (end - start) as u32);
+        // None of them is a match that find is at, so all have the quiet color.
+        layout.set_marks(vec![piece], 1);
+        view.setNeedsDisplay(true);
+        if go {
+            // The start counts if they do not all fit.
+            self.show_mark(&view, (piece.0, piece.1.min(1)));
+        }
+    }
+
     /// Takes the marks of a search away.
     pub fn unmark(&self) {
+        self.finding.lines.set(None);
         if self.finding.is_marked.replace(false) && self.finding.bar.borrow().is_none() {
             self.clear_marks();
         }
@@ -348,6 +385,15 @@ impl Window {
         self.finding.bar.borrow().clone().expect("the find bar is open")
     }
 
+    /// The lines that a link led to.
+    #[cfg(feature = "drive")]
+    pub fn marked_text(&self) -> Option<String> {
+        self.finding.lines.get()?;
+        let (view, layout) = self.searchable()?;
+        let (at, len) = layout.mark(0)?;
+        Some(view.string().substringWithRange(NSRange::new(at as usize, len as usize)).to_string().trim_end().to_owned())
+    }
+
     #[cfg(feature = "drive")]
     pub fn finding_state(&self) -> serde_json::Value {
         let bar = self.finding.bar.borrow();
@@ -361,6 +407,12 @@ impl Window {
         let Some((view, layout)) = self.searchable() else { return state };
         state["total"] = layout.marks().into();
         state["current"] = if layout.marks() > 0 { layout.current() + 1 } else { 0 }.into();
+        if self.finding.lines.get().is_some() {
+            // Marks of lines are wider than the window.
+            let (seen, place) = (view.visibleRect(), layout.mark(0).and_then(|m| crate::page::rect_of(&view, m)));
+            state["on_screen"] = place.map(|r| r.origin.y >= seen.origin.y && r.max().y <= seen.max().y).into();
+            return state;
+        }
         let covered = bar.as_ref().map_or(0.0, |b| b.frame().size.height);
         let seen = view.visibleRect();
         state["on_screen"] = layout.mark(layout.current()).and_then(|m| crate::page::rect_of(&view, m)).map(|r| {

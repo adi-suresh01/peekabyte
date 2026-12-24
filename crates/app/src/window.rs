@@ -1,6 +1,7 @@
 //! One window: sidebar on the left, content on the right.
 
 mod finding;
+mod references;
 mod searching;
 
 use std::cell::{Cell, RefCell};
@@ -19,6 +20,7 @@ use wisp_core::highlight::lang_for_path;
 use wisp_core::kind::{FileKind, Target, classify, resolve_link};
 use wisp_core::markdown;
 use wisp_core::recovery::Recovered;
+use wisp_core::refs;
 use wisp_core::session::{TabState, WindowState};
 use wisp_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
 use wisp_core::text::TextBuffer;
@@ -27,8 +29,8 @@ use wisp_core::theme::{is_light, theme};
 use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
-    NSLayoutAttribute, NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace, NSFont,
+    NSLayoutAttribute, NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSTitlebarAccessoryViewController, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 
@@ -45,22 +47,26 @@ use crate::md_view::MdView;
 use crate::memory::release_soon;
 use crate::pdf_view::{PdfView, Refusal};
 use crate::quickopen_panel::{PanelEvent, QuickOpen};
-use crate::render::{DETAILS_LINK, RenderOptions, color, render};
-use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button};
+use crate::render::{DETAILS_LINK, FILE_LINK, RenderOptions, color, render};
+use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button, label};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::support::{self, session_changed};
 use crate::toast::Toast;
 use crate::watch::{Watcher, real_path};
 use finding::Finding;
+use references::References;
 use searching::Searching;
 
 pub struct Window {
     finding: Finding,
     searching: Searching,
+    references: References,
     this: Weak<Window>,
     ns: Retained<NSWindow>,
     /// Shows and hides the sidebar.
     hide_button: Retained<NSButton>,
+    /// How much memory the app takes, next to that button.
+    memory: Retained<NSTextField>,
     bar: Retained<TabBar>,
     split: Retained<NSSplitView>,
     sidebar: Retained<Sidebar>,
@@ -124,10 +130,21 @@ impl Window {
         ns.center();
         // In the title bar, so that it is still there when the sidebar is not.
         let hide = icon_button(mtm, ns_string!("sidebar.left"), ns_string!("Show or Hide Sidebar (\u{2318}B)"), sel!(toggleFileList:));
-        hide.setFrame(rect(32.0, 22.0));
+        let memory = label(mtm, "", NSFont::monospacedDigitSystemFontOfSize_weight(11.0, 0.0));
+        memory.setAlignment(NSTextAlignment::Right);
+        memory.setToolTip(Some(ns_string!("Memory that Wisp takes now, as Activity Monitor shows it")));
+        let (number, button) = (64.0, 32.0);
+        memory.setFrame(NSRect::new(NSPoint::new(0.0, 4.0), NSSize::new(number, 14.0)));
+        hide.setFrame(NSRect::new(NSPoint::new(number + 6.0, 0.0), NSSize::new(button, 22.0)));
+        let both = NSView::initWithFrame(NSView::alloc(mtm), rect(number + 6.0 + button, 22.0));
+        // In the middle, whatever height the title bar has.
+        for view in [&*memory as &NSView, &*hide] {
+            view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);
+            both.addSubview(view);
+        }
         let corner = NSTitlebarAccessoryViewController::new(mtm);
         corner.setLayoutAttribute(NSLayoutAttribute::Right);
-        corner.setView(&hide);
+        corner.setView(&both);
         ns.addTitlebarAccessoryViewController(&corner);
 
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), frame);
@@ -158,8 +175,10 @@ impl Window {
         let window = Rc::new_cyclic(|this: &Weak<Self>| Self {
             finding: Finding::default(),
             searching: Searching::default(),
+            references: References::default(),
             ns,
             hide_button: hide,
+            memory,
             bar,
             split,
             sidebar,
@@ -495,6 +514,20 @@ impl Window {
 
     pub fn is(&self, ns: &NSWindow) -> bool {
         std::ptr::eq(&*self.ns, ns)
+    }
+
+    /// Shows how much memory the app takes, or nothing.
+    pub fn show_memory(&self, bytes: Option<u64>) {
+        // One that nobody sees does not need to be right. Test windows are often
+        // behind others.
+        let is_seen = cfg!(feature = "drive") || self.ns.occlusionState().contains(NSWindowOcclusionState::Visible);
+        if bytes.is_some() && !is_seen {
+            return;
+        }
+        let text = bytes.map_or(String::new(), |b| format!("{} MB", (b + (1 << 19)) >> 20));
+        if self.memory.stringValue().to_string() != text {
+            self.memory.setStringValue(&NSString::from_str(&text));
+        }
     }
 
     pub fn is_key(&self) -> bool {
@@ -903,6 +936,7 @@ impl Window {
         self.drop_image();
         self.drop_pdf();
         self.md.show(render(doc, &options));
+        self.check_references();
     }
 
     fn show_editor(&self, text: &str, setup: Setup) {
@@ -1077,6 +1111,7 @@ impl Window {
         let name = unsafe { if is_light() { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
         self.ns.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
         self.hide_button.setContentTintColor(Some(&color(theme().text)));
+        self.memory.setTextColor(Some(&color(theme().tab_inactive_text)));
     }
 
     pub fn set_zoom(&self, zoom: f64) {
@@ -1154,6 +1189,10 @@ impl Window {
             self.look_again();
             return;
         }
+        if let Some((lines, path)) = link.strip_prefix(FILE_LINK).and_then(|l| l.split_once(':')) {
+            let lines = refs::lines(&format!(":{lines}")).filter(|_| lines != "0-0");
+            return self.open_at(Path::new(path), lines);
+        }
         let Some(from) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
         match resolve_link(link, from.parent().unwrap_or(Path::new("/"))) {
             Target::Heading(name) => self.md.scroll_to_name(&name),
@@ -1166,6 +1205,10 @@ impl Window {
                 // Notes often link to each other without the ending.
                 if path.extension().is_none() && !path.exists() && path.with_extension("md").exists() {
                     path.set_extension("md");
+                }
+                // As in `main.rs#L42`.
+                if let Some(lines) = heading.as_ref().and_then(|h| refs::lines(&format!("#{h}"))) {
+                    return self.open_at(&path, Some(lines));
                 }
                 self.open(&path, false);
                 let is_shown = self.tabs.borrow().active().is_some_and(|t| t.path == path);
@@ -1276,8 +1319,9 @@ impl Window {
 
     #[cfg(feature = "drive")]
     pub fn click_sidebar_button(&self) {
-        let button = self.ns.titlebarAccessoryViewControllers().iter().find_map(|c| c.view().downcast::<NSButton>().ok());
-        unsafe { button.expect("the title bar has a button").performClick(None) };
+        let bars = self.ns.titlebarAccessoryViewControllers();
+        assert!(bars.iter().any(|c| self.hide_button.isDescendantOf(&c.view())), "the button is in the title bar");
+        unsafe { self.hide_button.performClick(None) };
     }
 
     #[cfg(feature = "drive")]
@@ -1335,6 +1379,10 @@ impl Window {
             "text_height": self.md.page().text_height(),
             "scroll": self.md.scroll_y(),
             "pdf": self.pdf.borrow().as_ref().map(|p| p.state()),
+            "memory_label": Some(self.memory.stringValue().to_string()).filter(|t| !t.is_empty()),
+            "is_memory_label_cut": self.memory.intrinsicContentSize().width > self.memory.frame().size.width,
+            "references": self.md.references(self.folder().as_deref()),
+            "marked_text": self.marked_text(),
             "find": self.finding_state(),
             "search": self.searching.pane.borrow().as_ref().map_or(serde_json::json!({ "open": false }), |p| p.state()),
             "lines": self.editor.borrow().as_ref().map(|e| e.text_view().line_state()),

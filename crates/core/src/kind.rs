@@ -3,6 +3,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::refs::{has_ending, lines};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Markdown,
@@ -56,6 +58,15 @@ pub enum Target {
 pub fn resolve_link(href: &str, base_dir: &Path) -> Target {
     let href = href.trim();
     let mut rest = href;
+    // `main.rs:42`, which would otherwise be an address of the kind `main.rs`.
+    if let Some((path, line)) = href.split_once(':')
+        && has_ending(path)
+        && !path.is_empty()
+        && line.starts_with(|c: char| c.is_ascii_digit())
+        && lines(&href[path.len()..]).is_some()
+    {
+        return Target::File { path: join(base_dir, &decode(path)), heading: Some(format!("L{line}")) };
+    }
     match scheme(href).as_deref() {
         Some("http" | "https" | "mailto") => return Target::Web(href.to_owned()),
         // A host name means another computer, so only `file:///` is a path here.
@@ -121,7 +132,7 @@ fn decode(text: &str) -> String {
 }
 
 /// Joins two paths and works out `.` and `..`.
-fn join(base: &Path, path: &str) -> PathBuf {
+pub(crate) fn join(base: &Path, path: &str) -> PathBuf {
     let mut out = PathBuf::new();
     for part in base.join(path).components() {
         match part {
@@ -183,6 +194,9 @@ mod tests {
         assert_eq!(resolve_link("caf%C3%A9.md", b), file("/x/docs/caf\u{e9}.md", None));
         assert_eq!(resolve_link("#a%20b", b), Target::Heading("a b".into()));
         assert_eq!(resolve_link("../../../../a.md", b), file("/a.md", None));
+        assert_eq!(resolve_link("../src/a.rs#L4-L9", b), file("/x/src/a.rs", Some("L4-L9")));
+        assert_eq!(resolve_link("a.rs:4-9", b), file("/x/docs/a.rs", Some("L4-9")));
+        assert_eq!(resolve_link("tel:123", b), Target::Ignored);
     }
 
     #[test]

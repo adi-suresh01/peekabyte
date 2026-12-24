@@ -58,6 +58,7 @@ pub fn install(mtm: MainThreadMarker) {
             item(mtm, "Zoom Out", sel!(zoomOut:), "-", COMMAND),
             item(mtm, "Actual Size", sel!(zoomReset:), "0", COMMAND),
             separator(mtm),
+            item(mtm, "Memory in Title Bar", sel!(toggleMemory:), "", COMMAND),
             submenu(mtm, "Theme", &[
                 item(mtm, "Dark", sel!(useDarkTheme:), "", COMMAND),
                 item(mtm, "Light", sel!(useLightTheme:), "", COMMAND),

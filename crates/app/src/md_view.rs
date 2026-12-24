@@ -2,20 +2,24 @@
 //! copy and find work across the whole document.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSCursor, NSCursorAttributeName, NSScrollView, NSTextContainer, NSTextStorage, NSView,
+    NSAutoresizingMaskOptions, NSCursor, NSCursorAttributeName, NSForegroundColorAttributeName, NSLinkAttributeName, NSScrollView,
+    NSStrikethroughStyleAttributeName, NSTextContainer, NSTextStorage, NSToolTipAttributeName, NSView,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
+use wisp_core::refs::Outcome;
 use wisp_core::theme::theme;
 
 use crate::images::Images;
 use crate::layout::TextLayout;
 use crate::page::{PageView, scroll_to_char, top_char};
-use crate::render::{Rendered, color};
+pub use crate::render::Named;
+use crate::render::{FILE_LINK, Rendered, color};
 
 const SIDE_PADDING: f64 = 26.0;
 const TOP_PADDING: f64 = 14.0;
@@ -35,6 +39,8 @@ pub struct MdView {
 struct Shown {
     blocks: Vec<crate::render::BlockPlace>,
     anchors: Vec<(String, usize)>,
+    /// Files that the document names, and what is shown about them.
+    named: Vec<(NSRange, Named, Outcome)>,
 }
 
 impl MdView {
@@ -108,8 +114,59 @@ impl MdView {
         self.layout.set_marks(Vec::new(), 0);
         self.page.set_tables(rendered.tables);
         self.storage.setAttributedString(&rendered.text);
-        *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors };
+        let named = rendered.named.into_iter().map(|(at, n)| (at, n, Outcome::Unknown)).collect();
+        *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors, named };
         self.page.lay_out();
+    }
+
+    /// The files that the document names, each once.
+    pub fn named(&self) -> Vec<Named> {
+        let shown = self.shown.borrow();
+        let all: HashSet<_> = shown.named.iter().map(|n| &n.1).collect();
+        all.into_iter().cloned().collect()
+    }
+
+    /// Makes links of the files that are there, and marks those that are not.
+    pub fn show_outcomes(&self, known: &HashMap<Named, Outcome>) {
+        let mut shown = self.shown.borrow_mut();
+        let changed = shown.named.iter_mut().filter_map(|(at, named, old)| {
+            let new = known.get(named).filter(|new| *new != old)?;
+            *old = new.clone();
+            Some((*at, named, new))
+        });
+        // Together, so that the page is only laid out again once.
+        self.storage.beginEditing();
+        for (at, named, outcome) in changed {
+            self.show_outcome(at, named, outcome);
+        }
+        self.storage.endEditing();
+    }
+
+    fn show_outcome(&self, at: NSRange, named: &Named, outcome: &Outcome) {
+        let set = |name, value: &AnyObject| unsafe { self.storage.addAttribute_value_range(name, value, at) };
+        let unset = |name| self.storage.removeAttribute_range(name, at);
+        let (link, hint, line) = unsafe { (NSLinkAttributeName, NSToolTipAttributeName, NSStrikethroughStyleAttributeName) };
+        let is_code = matches!(named, Named::Code(_));
+        if *outcome == Outcome::Missing {
+            set(line, &NSNumber::new_i32(1));
+            set(hint, ns_string!("There is no such file"));
+        } else {
+            unset(line);
+            unset(hint);
+        }
+        let text_color = match outcome {
+            Outcome::Missing => theme().missing,
+            Outcome::Unknown if is_code => theme().inline_code_text,
+            _ => theme().link,
+        };
+        set(unsafe { NSForegroundColorAttributeName }, &color(text_color));
+        if let (Named::Code(reference), Outcome::Found(path)) = (named, outcome) {
+            let (from, to) = reference.lines.unwrap_or((0, 0));
+            set(link, &NSString::from_str(&format!("{FILE_LINK}{from}-{to}:{}", path.display())));
+            set(hint, &NSString::from_str(&path.display().to_string()));
+        } else if is_code {
+            unset(link);
+        }
     }
 
     /// Drops the document, so a hidden or empty view holds no content.
@@ -187,6 +244,18 @@ impl MdView {
 
     pub fn text(&self) -> String {
         self.page.string().to_string()
+    }
+
+    /// Each file that the document names, as written, and what is known of it.
+    pub fn references(&self, folder: Option<&std::path::Path>) -> Vec<(String, String)> {
+        let text = self.page.string();
+        let shown = self.shown.borrow();
+        let outcome = |o: &Outcome| match o {
+            Outcome::Found(path) => folder.and_then(|f| path.strip_prefix(f).ok()).unwrap_or(path).display().to_string(),
+            Outcome::Missing => "missing".to_owned(),
+            Outcome::Unknown => "unknown".to_owned(),
+        };
+        shown.named.iter().map(|(at, _, o)| (text.substringWithRange(*at).to_string(), outcome(o))).collect()
     }
 
     /// Left and right edge of each image, as laid out.

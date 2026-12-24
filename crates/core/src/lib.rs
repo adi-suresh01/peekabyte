@@ -13,6 +13,7 @@ pub mod page_text;
 pub mod pages;
 pub mod quickopen;
 pub mod recovery;
+pub mod refs;
 pub mod search;
 pub mod session;
 pub mod svg;
