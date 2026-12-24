@@ -156,3 +156,18 @@ scrolling fast. Apple's PDFKit alone takes 147 to search the same file in one go
 middle and last page of each was inside the page, and all 3,986 links tried lead
 somewhere. In 563 files and 1,126 searches, nothing was found less often than by
 PDFKit, which misses phrases that go on in the next line.
+
+## Files named in a document, and memory in the title bar
+
+Footprint in MB, 1200x800 with the sidebar on the built-in Retina screen, 8 seconds
+after opening. One app at a time, the version before and the one with both.
+
+| | Before | After |
+|---|---|---|
+| `typical.md` | 39.0 | 37.3 |
+| 600 names of files | 36.3 | 36.8 |
+| A PDF with 300 pages | 19.6 | 19.8 |
+
+7,251 markdown files on the author's Desktop name 61,126 files. Looking them up took 30 to
+55 ms for half of the documents and 1.4 seconds in the largest folder. 1,502 names were
+found to be missing. A separate search for each of them found none.

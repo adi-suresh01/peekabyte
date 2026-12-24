@@ -60,6 +60,26 @@ costs. Where nothing is said about VS Code, Wisp does the same.
   return, as before 2001, count as one line.
 - The light theme is VS Code's Light Modern. Dark stays the default.
 
+## Files named in a document
+
+- Only code marks and links count, not plain text. `find.rs` can mean a file anywhere in
+  the project, if there is only one with that name.
+- The project is the closest folder with a `.git`, or else the open folder.
+- A name is crossed out only if it has a folder that is there and a file that is not.
+  Others, such as `Node.js` or `lib/x.js` without a `lib`, stay as they are. So does
+  everything in a project that takes longer than 2 seconds to go through.
+- Files are looked for on another thread when the page is shown and when one comes back
+  to the window, but not while the window stays in front.
+- Names with spaces are not recognized, and neither are lines past the end of a file.
+- Nothing outside the project and the home folder is looked up, and nothing in folders
+  that macOS guards. Other places could make macOS ask for permission or connect to
+  another computer.
+
+## Memory in the title bar
+
+- It is the figure that Activity Monitor shows. The first one comes after 5 seconds,
+  because macOS takes about 125 MB in between while it sets up the graphics.
+
 ## PDFs
 
 - Pages are drawn by the app itself. Apple's PDFKit is only loaded to read text, when

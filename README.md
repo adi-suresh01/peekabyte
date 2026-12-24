@@ -55,6 +55,13 @@ Right-click for new files, renaming and Move to Trash.
 
 The theme is under View > Theme: dark, light, or the same as macOS.
 
+Files that a document names in code, such as `src/main.rs:42`, can be clicked and
+open at that line. Those that are not there are crossed out in red, so you see
+where a document is out of date.
+
+The number at the top right is the memory that the app takes right now. View >
+Memory in Title Bar hides it.
+
 In a PDF, drag to select, double click for a word, three clicks for a line, and
 Cmd+A for everything. Cmd+C copies, Cmd+F finds, and links can be clicked.
 
