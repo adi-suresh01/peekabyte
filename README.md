@@ -4,10 +4,10 @@ A tiny file viewer for macOS that looks and feels like VS Code, in about 40 MB o
 memory instead of 1.3 GB. Markdown with diagrams and formulas, PDFs, images and code.
 Written in Rust with macOS's own views: no browser inside, no background processes.
 
-![A markdown file open in Peekabyte](docs/screenshots/peekabyte.png)
+![A markdown file with a diagram and a formula open in Peekabyte](docs/screenshots/peekabyte.png)
 
-Files open in tabs next to a folder sidebar, and text can be edited. Everything else opens in its usual app. Programs and scripts are
-never run.
+Files open in tabs next to a folder sidebar, and text can be edited. Everything else
+opens in its usual app. Programs and scripts are never run.
 
 ## Install
 
@@ -57,6 +57,8 @@ The theme is under View > Theme: dark, light, or the same as macOS.
 Files that a document names in code, such as `src/main.rs:42`, can be clicked and
 open at that line. Those that are not there are crossed out in red, so you see
 where a document is out of date.
+
+![The line that a document named, in the light theme](docs/screenshots/tabs.png)
 
 Mermaid diagrams and formulas in TeX are drawn right on the page. Click a diagram to
 see it large, then zoom and drag. Escape goes back.
