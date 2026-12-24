@@ -18,7 +18,6 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 - GitHub alerts (`> [!NOTE]`) get a bold title instead of a titled box.
 - Quick open without a query lists files by the length of their path, not by when
   they were last used.
-- Find uses the highlight colors of macOS.
 - Rows of the sidebar have no hover color.
 
 ## Opening
@@ -40,6 +39,26 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 - Decoded images share 48 MB. Those on screen always stay, and the rest are loaded
   again when scrolled to.
 - The window uses the sRGB color space, which mutes very vivid photos slightly.
+
+## Finding
+
+- Upper and lower case never matter. There are no switches for case, whole words or
+  patterns.
+- Find on a page looks at what is shown: not at closed sections, nor at the address of
+  a link. A result of a folder search that is not on the page leads to the nearest one
+  that is.
+- The find bar covers the top right corner. A match in the first lines of a page can be
+  under it.
+- A folder search leaves out what git ignores, folders such as `node_modules`, pictures,
+  programs, and anything past the first 5 MB of a file. It shows up to 10,000 results.
+- Results do not follow later changes on disk. Typing in the box searches again.
+- Up and Down go through the results without opening them, and Return opens one.
+
+## Line numbers and themes
+
+- Only raw text and code have line numbers. Files whose lines end in a lone carriage
+  return, as before 2001, count as one line.
+- The light theme is VS Code's Light Modern. Dark stays the default.
 
 ## Saving
 

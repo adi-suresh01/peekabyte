@@ -81,6 +81,16 @@ A 1920x1080 monitor has a quarter of the pixels and takes less: 24.3 MB for one 
 24.1 with ten tabs, and 24.5 after the image. Those three were measured with the
 explorer hidden, by a mistake in `measure.sh` that is now fixed.
 
+With search, line numbers and the light theme added, the same steps took 40.0 MB for one
+file. A search with 10,000 results left nothing behind: 40.1 MB before, 38.0 after.
+
+| Finding, in ms | Limit | |
+|---|---|---|
+| In a page of 533KB | 50 | 5 |
+| In its raw text, 20,000 matches | 50 | 1 |
+| In all files of this project | 200 | 8 |
+| In a folder of several thousand notes | | about 60 |
+
 In the first second after launch the app briefly takes about 125 MB, while macOS
 sets up its graphics.
 

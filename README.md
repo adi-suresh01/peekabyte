@@ -41,13 +41,19 @@ the default.
 | Cmd+O, or + in the sidebar | Open a file or folder |
 | Cmd+W, Cmd+Shift+T | Close a tab, bring it back |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
-| Cmd+F, Cmd+G | Find, find next |
+| Cmd+Shift+F, or the magnifier in the sidebar | Search in all files of the folder |
+| Cmd+F | Find in the file. Up and Down, or the arrows, go through the matches |
+| Cmd+G, Cmd+Shift+G | Next and previous match, also without the bar |
+| Cmd+Option+F | Find and replace, in raw text |
+| Escape | Put find and its marks away |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, back to normal |
 | Cmd+B, or the button at the top right | Show or hide the sidebar |
 | Cmd+Shift+E | Go to the sidebar |
 
 In the sidebar, one click previews a file and a double click keeps its tab.
 Right-click for new files, renaming and Move to Trash.
+
+The theme is under View > Theme: dark, light, or the same as macOS.
 
 ## Your files
 
