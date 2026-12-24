@@ -437,8 +437,12 @@ fn trashed_files_leave_the_tree_and_their_tabs() {
 fn a_folder_that_disappears_does_no_harm() {
     let folder = Folder::new(&[("root/a.md", "a"), ("root/sub/b.md", "b")]);
     std::fs::rename(folder.path("root"), folder.path("moved")).unwrap();
-    let s = folder.drive("folder moved\nmove moved gone\nclick a.md\nexpand sub\nclick sub");
+    // Before the app hears of it, and after.
+    let s = folder.drive("folder moved\nmove moved gone && click a.md && expand sub && click sub");
     assert!(s["notice"].as_str().unwrap().starts_with("Not found: "));
+    std::fs::rename(folder.path("gone"), folder.path("moved")).unwrap();
+    let s = folder.drive("folder moved\nmove moved gone\nwait 400");
+    assert_eq!(tree(&s), ["Can't read this folder"]);
     let s = folder.drive("folder nowhere");
     assert_eq!(tree(&s), ["Can't read this folder"]);
 }
@@ -999,4 +1003,24 @@ fn a_button_hides_the_sidebar_and_brings_it_back() {
     assert_eq!((before["focus"].as_str(), hidden["focus"].as_str()), (Some("other"), Some("page")));
     let back = folder.drive(&format!("{open}\nclick-sidebar-button\nclick-sidebar-button"));
     assert_eq!((&back["sidebar_width"], tree(&back)), (&before["sidebar_width"], tree(&before)));
+}
+
+#[test]
+fn no_line_is_left_where_the_sidebar_was() {
+    let folder = Folder::new(&[("a.md", "")]);
+    let lines = |script: &str| folder.drive(&format!("folder .\nopen a.md\n{script}wait 100"))["lines_across"].clone();
+    assert_eq!(lines(""), serde_json::json!([260, 261]));
+    assert_eq!(lines("sidebar\n"), serde_json::json!([]));
+    assert_eq!(lines("sidebar\nresize 1000 700\nsidebar\n"), serde_json::json!([260, 261]));
+}
+
+#[test]
+fn a_sidebar_hidden_at_launch_comes_back_whole() {
+    let folder = Folder::new(&[("a.md", "")]).remembering();
+    folder.drive("folder .\nopen a.md\nsidebar");
+    let hidden = folder.drive("wait 100");
+    assert_eq!((&hidden["lines_across"], hidden["sidebar_width"].as_f64()), (&serde_json::json!([]), Some(0.0)));
+    let shown = folder.drive("sidebar\nwait 100");
+    assert_eq!((&shown["lines_across"], shown["sidebar_width"].as_f64()), (&serde_json::json!([260, 261]), Some(260.0)));
+    assert_eq!(tree(&shown), ["a.md"]);
 }

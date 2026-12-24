@@ -12,6 +12,8 @@ use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSTextFinderAction, NSView,
 };
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
+use objc2_quartz_core::CALayer;
 use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
 
 use crate::AppDelegate;
@@ -69,7 +71,8 @@ pub fn answer(buttons: &[&str]) -> Option<usize> {
     Some(buttons.iter().position(|b| *b == title).unwrap_or(buttons.len() - 1))
 }
 
-/// Runs at most one command, so the app draws between commands.
+/// Runs at most one line, so the app draws between commands. Commands joined by
+/// ` && ` run before the app gets to do anything else.
 pub fn tick(app: &AppDelegate, timer: &NSTimer) {
     let line = {
         let mut slot = app.ivars().driver.borrow_mut();
@@ -87,8 +90,10 @@ pub fn tick(app: &AppDelegate, timer: &NSTimer) {
             None => return timer.invalidate(),
         }
     };
-    let (command, arg) = line.split_once(' ').unwrap_or((&line, ""));
-    run(app, &line, command, arg);
+    for line in line.split(" && ") {
+        let (command, arg) = line.split_once(' ').unwrap_or((line, ""));
+        run(app, line, command, arg);
+    }
 }
 
 fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
@@ -243,6 +248,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let mut state = window.state();
             state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
             state["image_alive"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.image.as_ref()).map(|i| i.load().is_some()).into();
+            state["lines_across"] = window.frame_view().and_then(|v| lines_across(&v)).into();
             state["windows"] = app.ivars().windows.borrow().iter().map(|w| {
                 let w = w.state();
                 let tabs = w["tabs"].as_array().map_or(&[][..], Vec::as_slice);
@@ -267,4 +273,38 @@ fn shot(view: &NSView, path: &Path) {
     view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
     let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
     std::fs::write(path, png.expect("bitmap encodes as PNG").to_vec()).expect("shot path is writable");
+}
+
+/// Draws the layers that are above their neighbors on screen, which
+/// `renderInContext` does not take into account.
+fn draw_raised(top: &CALayer, layer: &CALayer, context: &CGContext) {
+    let inner = unsafe { layer.sublayers() };
+    for layer in inner.iter().flat_map(|l| l.iter()).filter(|l| !l.isHidden()) {
+        if layer.zPosition() > 0.0 {
+            let place = layer.convertRect_toLayer(layer.bounds(), Some(top)).origin;
+            CGContext::save_g_state(Some(context));
+            CGContext::translate_ctm(Some(context), place.x, place.y);
+            layer.renderInContext(context);
+            CGContext::restore_g_state(Some(context));
+        } else {
+            draw_raised(top, &layer, context);
+        }
+    }
+}
+
+/// Where the color changes along a line across the middle of the window. Reads
+/// the layers as they are on screen, so it also finds what should be gone.
+fn lines_across(view: &NSView) -> Option<Vec<usize>> {
+    let size = view.bounds().size;
+    let (width, height) = (size.width as usize, size.height as usize);
+    let mut pixels = vec![0_u32; width * height];
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    let info = CGImageAlphaInfo::PremultipliedLast.0;
+    let context = unsafe { CGBitmapContextCreate(pixels.as_mut_ptr().cast(), width, height, 8, width * 4, Some(&space), info) }?;
+    let top = view.layer()?;
+    top.renderInContext(&context);
+    draw_raised(&top, &top, &context);
+    drop(context);
+    let row = &pixels[height / 2 * width..][..width];
+    Some((1..width).filter(|x| row[*x] != row[x - 1]).collect())
 }

@@ -236,7 +236,7 @@ impl Window {
             active: tabs.iter().position(|t| Some(t.id) == active).unwrap_or(0),
             frame: edges(self.ns.frame()),
             sidebar_width: self.sidebar.view().frame().size.width,
-            sidebar_visible: !self.sidebar.view().isHidden(),
+            sidebar_visible: self.shows_sidebar(),
             expanded,
         }
     }
@@ -405,17 +405,29 @@ impl Window {
 
     pub fn toggle_sidebar(&self) {
         let view = self.sidebar.view();
-        let focus = self.ns.firstResponder().and_then(|r| r.downcast::<NSView>().ok());
-        let had_focus = focus.is_some_and(|f| f.isDescendantOf(view));
-        view.setHidden(!view.isHidden());
-        self.split.adjustSubviews();
-        if had_focus {
-            self.focus_content();
+        if self.shows_sidebar() {
+            let focus = self.ns.firstResponder().and_then(|r| r.downcast::<NSView>().ok());
+            if focus.is_some_and(|f| f.isDescendantOf(view)) {
+                self.focus_content();
+            }
+            // Taken out, not just hidden, because macOS would leave the line
+            // between the two on top of the page.
+            view.removeFromSuperview();
+            self.split.adjustSubviews();
+        } else {
+            let width = view.frame().size.width;
+            self.split.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Below, None);
+            self.split.adjustSubviews();
+            self.split.setPosition_ofDividerAtIndex(width, 0);
         }
     }
 
+    fn shows_sidebar(&self) -> bool {
+        unsafe { self.sidebar.view().superview() }.is_some()
+    }
+
     pub fn focus_sidebar(&self) {
-        if self.sidebar.view().isHidden() {
+        if !self.shows_sidebar() {
             self.toggle_sidebar();
         }
         self.ns.makeFirstResponder(Some(self.sidebar.outline()));
@@ -1133,7 +1145,7 @@ impl Window {
             "tree": self.sidebar.rows(),
             "name_width": self.sidebar.name_width(),
             "chosen": self.sidebar.chosen(),
-            "sidebar_width": if self.sidebar.view().isHidden() { 0.0 } else { self.sidebar.view().frame().size.width },
+            "sidebar_width": if self.shows_sidebar() { self.sidebar.view().frame().size.width } else { 0.0 },
             "notice": self.toast.message(),
             "folder": self.folder(),
             "quick_open": self.quick.borrow().is_some(),
