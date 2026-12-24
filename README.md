@@ -79,3 +79,5 @@ views. The `drive` feature adds a test driver and is not in the installed app.
 
 - Mermaid diagrams and math show as code.
 - A table with thousands of rows takes a second or two to open.
+
+[Decisions and known gaps](docs/decisions.md) has the complete list.

@@ -1,0 +1,83 @@
+# Decisions and known gaps
+
+Choices made while building version 1 that the design left open, and what each
+costs. Where nothing is said about VS Code, Mdview does the same.
+
+## Different from VS Code
+
+- Return opens the file chosen in the sidebar. VS Code renames it; here that is in
+  the right-click menu. Space previews.
+- The app quits when its last window closes, and brings it back at the next launch.
+- `md FILE` while the app is closed opens only that file and forgets the tabs of the
+  last session. VS Code does this too, unless set otherwise.
+- Copying from a page gives plain text, without colors or other formatting.
+- Links that start with `/` start at the disk root, not at the project.
+- GIFs move in their own tab and show their first frame inside markdown.
+- GitHub alerts (`> [!NOTE]`) get a bold title instead of a titled box.
+- Quick open without a query lists files by the length of their path, not by when
+  they were last used.
+- Find uses the highlight colors of macOS.
+- Rows of the sidebar have no hover color.
+
+## Opening
+
+- A page is laid out in full at once. Laying out only what is visible drew text late
+  and lost gaps. 533 KB take about 0.4 s and 4.4 MB about 6 s.
+- A table with 10,000 cells takes 2 s, because macOS can't lay out part of a table.
+- Only raw text over 256 KB is laid out while scrolling, so its scroll bar may be a
+  little off.
+- Files over 5 MB show their first 5 MB and can't be edited.
+- Blocks nested deeper than 64 are flattened.
+- An 879 KB YAML file on a single line takes 16 s, for its colors.
+- The scroll bar of a page is always there if macOS is set to show scroll bars.
+
+## Images
+
+- SVGs are rewritten before macOS draws them, for embedded fonts, lists of fonts and
+  centered labels. Fonts in them stay loaded until the app quits.
+- Decoded images share 48 MB. Those on screen always stay, and the rest are loaded
+  again when scrolled to.
+- The window uses the sRGB color space, which mutes very vivid photos slightly.
+
+## Saving
+
+- A save writes a new file and puts it in place of the old one, so a crash never
+  leaves half a file. A second hard link to the file keeps the old text, and a link
+  whose target is gone becomes a file.
+- A read-only file is refused, although the folder would allow replacing it.
+- If another program changed the file, a save asks first. Return means "Overwrite".
+- New lines get the line ending of the first line. Existing ones never change.
+- Saving while an input method is composing writes the unfinished characters.
+- Names of about 235 bytes or more can't be saved.
+- Cmd+S does nothing on a rendered page whose file was deleted and that has no edits.
+
+## Recovery
+
+- Edits are copied to the app's folder within two seconds.
+- After "Reload from Disk" and then a crash, the discarded text can come back.
+- With one file edited in two windows, "Don't Save" in one removes the copy for the
+  other.
+- If the folder of a window is missing at launch, its tabs are forgotten without a
+  message.
+
+## Opening other things
+
+- Only documents, media and web links are handed to macOS, after following links and
+  aliases. Everything else is shown as text or refused.
+- Drives formatted as ExFAT or FAT mark every file as a program, so documents such as
+  PDFs on them are refused.
+- A link to a heading that does not exist does nothing. `page.md?plain=1` is not found.
+
+## Sidebar
+
+- Trashing a file closes its tabs, unless one has unsaved edits. Those stay, struck
+  through.
+- Moving the open folder itself does not strike through its tabs.
+- Changes inside linked folders may only show after folding and unfolding them.
+- Renaming a file to the name of a deleted one that still has unsaved edits gives two
+  tabs with one path.
+
+## Memory
+
+- The app restarts itself once at launch, to turn on two allocator settings that are
+  not documented. They save 10 to 25 MB. If macOS drops them, nothing else changes.
