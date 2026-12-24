@@ -6,17 +6,19 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::files::write_private;
+use crate::theme::Appearance;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
     pub windows: Vec<WindowState>,
     pub zoom: f64,
+    pub appearance: Appearance,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Self { windows: Vec::new(), zoom: 1.0 }
+        Self { windows: Vec::new(), zoom: 1.0, appearance: Appearance::default() }
     }
 }
 
@@ -76,7 +78,7 @@ mod tests {
             sidebar_visible: false,
             expanded: vec!["/x/docs".into()],
         };
-        let session = Session { windows: vec![window], zoom: 1.2 };
+        let session = Session { windows: vec![window], zoom: 1.2, appearance: Appearance::Light };
         session.save(&dir).unwrap();
         assert_eq!(Session::load(&dir), session);
         // An older or newer version of the app may know other fields.

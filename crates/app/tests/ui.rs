@@ -1024,3 +1024,36 @@ fn a_sidebar_hidden_at_launch_comes_back_whole() {
     assert_eq!((&shown["lines_across"], shown["sidebar_width"].as_f64()), (&serde_json::json!([260, 261]), Some(260.0)));
     assert_eq!(tree(&shown), ["a.md"]);
 }
+
+#[test]
+fn the_light_theme_colors_everything_and_is_remembered() {
+    let folder = Folder::new(&[("a.md", "text"), ("b.rs", "fn main() {}")]).remembering();
+    let ends = |s: &Value| (s["edge_colors"][0].as_str().unwrap().to_owned(), s["edge_colors"][1].as_str().unwrap().to_owned());
+    let dark = ("181818".to_owned(), "1f1f1f".to_owned());
+    let light = ("f8f8f8".to_owned(), "ffffff".to_owned());
+    assert_eq!(ends(&folder.drive("folder .\nopen a.md\nwait 100")), dark);
+    // Both the page and raw text, while they are on show.
+    assert_eq!(ends(&folder.drive("theme light\nwait 100")), light);
+    assert_eq!(ends(&folder.drive("open b.rs\nwait 100")), light);
+    assert_eq!(ends(&folder.drive("theme dark\nwait 100")), dark);
+}
+
+#[test]
+fn the_theme_can_follow_the_system() {
+    let folder = Folder::new(&[("a.md", "text")]);
+    let page = |script: &str| folder.drive(&format!("open a.md\n{script}\nwait 100"))["edge_colors"][1].clone();
+    assert_eq!(page("system light"), "1f1f1f");
+    assert_eq!(page("theme system\nsystem light"), "ffffff");
+    assert_eq!(page("system light\ntheme system\nsystem dark"), "1f1f1f");
+}
+
+#[test]
+fn changing_the_theme_loses_nothing() {
+    let folder = Folder::new(&[("a.txt", &long("a")), ("docs/b.md", "b")]);
+    let s = folder.drive("folder .\nexpand docs\nopen a.txt\ncursor 2100\nscroll-to 2000\ntype new\ntheme light");
+    assert!(s["text"].as_str().unwrap().contains("new"), "{s}");
+    assert_eq!(s["tabs"][0]["dirty"], true);
+    assert!(s["anchor"].as_u64().unwrap() > 1800, "{}", s["anchor"]);
+    assert_eq!(tree(&s), ["vdocs", "  b.md", "a.txt"]);
+    assert!(s["chosen"].as_str().unwrap().ends_with("/a.txt"), "{}", s["chosen"]);
+}

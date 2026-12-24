@@ -11,7 +11,7 @@ use objc2_app_kit::{
     NSTextView,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString};
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::render::{CELL_END, MARKER_START, TableFit, color};
 
@@ -203,7 +203,7 @@ define_class!(
         /// here too and is left as it is.
         #[unsafe(method(fillBackgroundRectArray:count:forCharacterRange:color:))]
         fn fill_background(&self, rects: *const NSRect, count: usize, range: NSRange, fill: &NSColor) {
-            if !fill.isEqual(Some(&color(DARK_MODERN.inline_code_bg))) {
+            if !fill.isEqual(Some(&color(theme().inline_code_bg))) {
                 return unsafe {
                     msg_send![super(self), fillBackgroundRectArray: rects, count: count, forCharacterRange: range, color: fill]
                 };

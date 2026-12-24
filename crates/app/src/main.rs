@@ -34,13 +34,17 @@ use std::time::Instant;
 use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSWindow, NSWindowDelegate,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOff,
+    NSControlStateValueOn, NSMenuItem, NSWindow, NSWindowDelegate,
 };
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
+#[cfg(not(feature = "drive"))]
+use objc2_foundation::NSUserDefaults;
+use objc2_foundation::{NSArray, NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol, NSURL, ns_string};
 use wisp_core::kind::window_for;
 use wisp_core::session::{Session, WindowState};
+use wisp_core::theme::{Appearance, set_light};
 
 use window::Window;
 
@@ -54,6 +58,7 @@ pub struct AppState {
     /// What to open once the app has launched. `None` from then on.
     waiting: RefCell<Option<Vec<PathBuf>>>,
     zoom_percent: Cell<i32>,
+    appearance: Cell<Appearance>,
     #[cfg(feature = "drive")]
     driver: RefCell<Option<drive::Driver>>,
 }
@@ -183,6 +188,42 @@ define_class!(
             self.zoom(None);
         }
 
+        #[unsafe(method(useDarkTheme:))]
+        fn use_dark(&self, _: Option<&AnyObject>) {
+            self.set_appearance(Appearance::Dark);
+        }
+
+        #[unsafe(method(useLightTheme:))]
+        fn use_light(&self, _: Option<&AnyObject>) {
+            self.set_appearance(Appearance::Light);
+        }
+
+        #[unsafe(method(useSystemTheme:))]
+        fn use_system_look(&self, _: Option<&AnyObject>) {
+            self.set_appearance(Appearance::System);
+        }
+
+        #[unsafe(method(systemLookChanged:))]
+        fn system_look_changed(&self, _: &NSNotification) {
+            self.update_theme();
+        }
+
+        /// Puts a check mark next to the theme in use.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, item: &NSMenuItem) -> bool {
+            let theme = match item.action() {
+                Some(a) if a == sel!(useDarkTheme:) => Some(Appearance::Dark),
+                Some(a) if a == sel!(useLightTheme:) => Some(Appearance::Light),
+                Some(a) if a == sel!(useSystemTheme:) => Some(Appearance::System),
+                _ => None,
+            };
+            if let Some(theme) = theme {
+                let is_on = theme == self.ivars().appearance.get();
+                item.setState(if is_on { NSControlStateValueOn } else { NSControlStateValueOff });
+            }
+            true
+        }
+
         #[unsafe(method(toggleFileList:))]
         fn toggle_sidebar(&self, _: Option<&AnyObject>) {
             self.with_front(Window::toggle_sidebar);
@@ -228,6 +269,7 @@ impl AppDelegate {
             windows: RefCell::default(),
             waiting: RefCell::new(Some(Vec::new())),
             zoom_percent: Cell::new(100),
+            appearance: Cell::default(),
             #[cfg(feature = "drive")]
             driver: RefCell::default(),
         };
@@ -240,6 +282,17 @@ impl AppDelegate {
         menu::install(mtm);
         let session = support::dir().map(Session::load).unwrap_or_default();
         self.ivars().zoom_percent.set(((session.zoom * 100.0).round() as i32).clamp(50, 300));
+        self.ivars().appearance.set(session.appearance);
+        self.update_theme();
+        // macOS tells every app when its look changes.
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(systemLookChanged:),
+                Some(ns_string!("AppleInterfaceThemeChangedNotification")),
+                None,
+            );
+        }
         let mut copies = support::copies();
         // Paths from the command line, and those Finder sent before launch ended.
         let mut paths = self.ivars().waiting.take().unwrap_or_default();
@@ -320,7 +373,8 @@ impl AppDelegate {
         let windows: Vec<_> = self.ivars().windows.borrow().iter().map(|w| w.snapshot()).collect();
         // The last window has just closed, and was noted before that.
         if let Some(dir) = support::dir().filter(|_| !windows.is_empty()) {
-            let _ = Session { windows, zoom: f64::from(self.ivars().zoom_percent.get()) / 100.0 }.save(dir);
+            let zoom = f64::from(self.ivars().zoom_percent.get()) / 100.0;
+            let _ = Session { windows, zoom, appearance: self.ivars().appearance.get() }.save(dir);
         }
     }
 
@@ -340,6 +394,24 @@ impl AppDelegate {
         percent.set(steps.map_or(100, |s| (percent.get() + s * 10).clamp(50, 300)));
         for window in &*self.ivars().windows.borrow() {
             window.set_zoom(f64::from(percent.get()) / 100.0);
+        }
+    }
+
+    fn set_appearance(&self, appearance: Appearance) {
+        self.ivars().appearance.set(appearance);
+        self.update_theme();
+        support::session_changed();
+    }
+
+    /// Draws everything again if the theme is not the one in use.
+    fn update_theme(&self) {
+        #[cfg(feature = "drive")]
+        let system_is_light = drive::system_is_light();
+        // The setting is only there while macOS is dark.
+        #[cfg(not(feature = "drive"))]
+        let system_is_light = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle")).is_none();
+        if set_light(self.ivars().appearance.get().is_light(system_is_light)) {
+            self.ivars().windows.borrow().iter().for_each(|w| w.restyle());
         }
     }
 

@@ -8,7 +8,7 @@ use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSFont, NSLineBreakMode, NSTextField, NSTitlePosition, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string};
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::render::color;
 
@@ -34,7 +34,7 @@ impl Toast {
         self.hide();
         let label = NSTextField::labelWithString(&NSString::from_str(message), mtm);
         label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        label.setTextColor(Some(&color(DARK_MODERN.text)));
+        label.setTextColor(Some(&color(theme().text)));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
         label.sizeToFit();
         let button = file.map(|_| {
@@ -54,8 +54,8 @@ impl Toast {
         );
         panel.setBoxType(NSBoxType::Custom);
         panel.setTitlePosition(NSTitlePosition::NoTitle);
-        panel.setFillColor(&color(DARK_MODERN.sidebar_bg));
-        panel.setBorderColor(&color(DARK_MODERN.border));
+        panel.setFillColor(&color(theme().sidebar_bg));
+        panel.setBorderColor(&color(theme().border));
         panel.setCornerRadius(4.0);
         panel.setContentViewMargins(NSSize::new(0.0, 0.0));
         panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);

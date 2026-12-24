@@ -23,7 +23,7 @@ use objc2_foundation::{
 use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style};
 use wisp_core::highlight::{TokenKind, highlight};
 use wisp_core::kind::resolve_image;
-use wisp_core::theme::{DARK_MODERN, Rgba};
+use wisp_core::theme::{Rgba, theme};
 
 use crate::images::{Images, attachment};
 use crate::text_box::{BoxLook, TextBox};
@@ -189,7 +189,7 @@ impl<'a> Renderer<'a> {
         if level > 2 {
             return self.paragraph(text, look, place);
         }
-        let look_of_box = BoxLook { line_below: Some(DARK_MODERN.heading_rule), ..BoxLook::default() };
+        let look_of_box = BoxLook { line_below: Some(theme().heading_rule), ..BoxLook::default() };
         let rule = self.new_box(place, look_of_box);
         self.width(&rule, heading_padding(level), NSTextBlockLayer::Padding, NSRectEdge::MaxY);
         self.paragraph(text, look, &inside(place, rule));
@@ -261,9 +261,9 @@ impl<'a> Renderer<'a> {
         let boxed = code || kbd;
         let is_section = span.link.as_ref().is_some_and(|l| l.starts_with(DETAILS_LINK));
         let text_color = match (&span.link, boxed) {
-            (Some(_), _) if !is_section => DARK_MODERN.link,
-            (_, true) => DARK_MODERN.inline_code_text,
-            (_, false) => DARK_MODERN.text,
+            (Some(_), _) if !is_section => theme().link,
+            (_, true) => theme().inline_code_text,
+            (_, false) => theme().text,
         };
         let text_color = self.color(text_color);
         self.set(start, unsafe { NSForegroundColorAttributeName }, &text_color);
@@ -271,7 +271,7 @@ impl<'a> Renderer<'a> {
             self.set(start, unsafe { NSLinkAttributeName }, &NSString::from_str(link));
         }
         if boxed {
-            let background = self.color(DARK_MODERN.inline_code_bg);
+            let background = self.color(theme().inline_code_bg);
             self.set(start, unsafe { NSBackgroundColorAttributeName }, &background);
         }
         if strike {
@@ -282,8 +282,8 @@ impl<'a> Renderer<'a> {
     fn code(&mut self, lang: Option<&str>, text: &str, place: &Place) {
         let place = &self.lone_marker(place);
         let look_of_box = BoxLook {
-            fill: Some(DARK_MODERN.code_bg),
-            outline: Some(DARK_MODERN.code_border),
+            fill: Some(theme().code_bg),
+            outline: Some(theme().code_border),
             radius: 3.0,
             ..BoxLook::default()
         };
@@ -298,7 +298,7 @@ impl<'a> Renderer<'a> {
         self.push("\n");
         let font = self.font(look.size, Weight::Regular, false, true);
         self.set(start, unsafe { NSFontAttributeName }, &font);
-        let text_color = self.color(DARK_MODERN.text);
+        let text_color = self.color(theme().text);
         self.set(start, unsafe { NSForegroundColorAttributeName }, &text_color);
         if let Some(lang) = lang {
             self.color_code(start, lang, text);
@@ -342,8 +342,8 @@ impl<'a> Renderer<'a> {
     fn quote(&mut self, inner: &[Block], place: &Place) {
         let place = &self.lone_marker(place);
         let look_of_box = BoxLook {
-            fill: Some(DARK_MODERN.quote_bg),
-            bar: Some((5.0, DARK_MODERN.quote_bar)),
+            fill: Some(theme().quote_bg),
+            bar: Some((5.0, theme().quote_bar)),
             radius: 2.0,
             grow_top: overhang(inner, End::Top) * self.zoom,
             ..BoxLook::default()
@@ -414,9 +414,9 @@ impl<'a> Renderer<'a> {
                 let frame = self.cell(&mut grid, r, c, cells.get(c).map_or(&[], Vec::as_slice), look);
                 frame.setVerticalAlignment(NSTextBlockVerticalAlignment::MiddleAlignment);
                 if is_header {
-                    self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_header_rule);
+                    self.border(&frame, NSRectEdge::MaxY, 1.0, theme().table_header_rule);
                 } else if r + 1 < rows.len() {
-                    self.border(&frame, NSRectEdge::MaxY, 1.0, DARK_MODERN.table_row_rule);
+                    self.border(&frame, NSRectEdge::MaxY, 1.0, theme().table_row_rule);
                 }
             }
         }
@@ -434,7 +434,7 @@ impl<'a> Renderer<'a> {
                     // Cells touch, so each line is drawn by only one of them.
                     let shared = (edge == NSRectEdge::MinX && c > 0) || (edge == NSRectEdge::MinY && r > 0);
                     if !shared {
-                        self.border(&frame, edge, 1.0, DARK_MODERN.code_border);
+                        self.border(&frame, edge, 1.0, theme().code_border);
                     }
                 }
             }
@@ -525,7 +525,7 @@ impl<'a> Renderer<'a> {
 
     fn rule(&mut self, place: &Place) {
         let place = &self.lone_marker(place);
-        let look_of_box = BoxLook { line_below: Some(DARK_MODERN.heading_rule), ..BoxLook::default() };
+        let look_of_box = BoxLook { line_below: Some(theme().heading_rule), ..BoxLook::default() };
         let line = self.new_box(place, look_of_box);
         self.paragraph(&[], Look { size: 1.0, line_height: 1.0, ..BODY }, &inside(place, line));
     }
@@ -722,7 +722,7 @@ fn column_widths(columns: &[(f64, f64)], room: f64) -> Vec<f64> {
 }
 
 pub fn token_color(kind: TokenKind) -> Rgba {
-    let c = &DARK_MODERN.code;
+    let c = &theme().code;
     match kind {
         TokenKind::Comment => c.comment,
         TokenKind::String => c.string,

@@ -16,7 +16,7 @@ use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_image_io::CGAnimateImageAtURLWithBlock;
 use wisp_core::kind::ImageSource;
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::decode::{cf_url, file_url};
 use crate::images::{Images, draw_pixels};
@@ -64,7 +64,7 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
-            color(DARK_MODERN.content_bg).set();
+            color(theme().content_bg).set();
             NSRectFill(dirty);
             let state = self.ivars();
             let Some((source, size)) = &*state.source.borrow() else { return };

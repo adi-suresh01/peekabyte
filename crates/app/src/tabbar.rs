@@ -11,7 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use wisp_core::tabs::TabId;
-use wisp_core::theme::{DARK_MODERN, Rgba};
+use wisp_core::theme::{Rgba, theme};
 
 use crate::render::color;
 
@@ -195,29 +195,29 @@ impl TabBar {
     fn draw(&self) {
         let bounds = self.bounds();
         NSRectClip(bounds);
-        fill(bounds, DARK_MODERN.sidebar_bg);
+        fill(bounds, theme().sidebar_bg);
         let line = |x, y, w, h, c| fill(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)), c);
-        line(0.0, HEIGHT - 1.0, bounds.size.width, 1.0, DARK_MODERN.border);
+        line(0.0, HEIGHT - 1.0, bounds.size.width, 1.0, theme().border);
         let mouse = self.ivars().mouse.get();
         for (label, rect) in self.ivars().labels.borrow().iter().zip(self.visible_rects()) {
             let hovered = mouse.is_some_and(|m| contains(rect, m));
             let (x, width) = (rect.origin.x, rect.size.width);
             if label.active || hovered {
                 let height = if label.active { HEIGHT } else { HEIGHT - 1.0 };
-                line(x, 0.0, width, height, DARK_MODERN.content_bg);
+                line(x, 0.0, width, height, theme().content_bg);
             }
             if label.active {
-                line(x, 0.0, width, 1.0, DARK_MODERN.accent);
+                line(x, 0.0, width, 1.0, theme().accent);
             }
-            line(x + width - 1.0, 0.0, 1.0, HEIGHT, DARK_MODERN.border);
+            line(x + width - 1.0, 0.0, 1.0, HEIGHT, theme().border);
 
-            let text = if label.active { DARK_MODERN.tab_active_text } else { DARK_MODERN.tab_inactive_text };
+            let text = if label.active { theme().tab_active_text } else { theme().tab_inactive_text };
             let end = draw_text(&label.name, x + LEFT, HEIGHT / 2.0, FONT_SIZE, label.temporary, text);
             if label.deleted {
                 line(x + LEFT, (HEIGHT / 2.0).round(), end - x - LEFT, 1.0, text);
             }
             if let Some(hint) = &label.hint {
-                draw_text(hint, end + HINT_GAP, HEIGHT / 2.0, HINT_SIZE, false, DARK_MODERN.tab_inactive_text);
+                draw_text(hint, end + HINT_GAP, HEIGHT / 2.0, HINT_SIZE, false, theme().tab_inactive_text);
             }
             let button = close_rect(rect);
             if label.dirty && !mouse.is_some_and(|m| contains(button, m)) {
@@ -229,7 +229,7 @@ impl TabBar {
                 NSBezierPath::bezierPathWithOvalInRect(dot).fill();
             } else if label.active || hovered {
                 if mouse.is_some_and(|m| contains(button, m)) {
-                    color(DARK_MODERN.inline_code_bg).set();
+                    color(theme().inline_code_bg).set();
                     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(button, 5.0, 5.0).fill();
                 }
                 draw_cross(button, text);
@@ -275,7 +275,7 @@ pub fn draw_text(text: &str, x: f64, middle: f64, size: f64, italic: bool, c: Rg
 }
 
 fn text_width(text: &str, size: f64, italic: bool) -> f64 {
-    let attributes = text_attributes(size, italic, DARK_MODERN.text);
+    let attributes = text_attributes(size, italic, theme().text);
     unsafe { NSString::from_str(text).sizeWithAttributes(Some(&attributes)) }.width
 }
 

@@ -19,7 +19,7 @@ use objc2_foundation::{
 use wisp_core::files::Eol;
 use wisp_core::highlight::{TokenKind, highlight};
 use wisp_core::text::{Edit, byte_offset, indent_unit, utf16_len};
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::page::{scroll_to_char, top_char};
 use crate::render::{color, token_color};
@@ -310,8 +310,8 @@ impl Editor {
         view.setContinuousSpellCheckingEnabled(false);
         view.setGrammarCheckingEnabled(false);
         view.setInlinePredictionType(NSTextInputTraitType::No);
-        view.setBackgroundColor(&color(DARK_MODERN.content_bg));
-        view.setInsertionPointColor(Some(&color(DARK_MODERN.text)));
+        view.setBackgroundColor(&color(theme().content_bg));
+        view.setInsertionPointColor(Some(&color(theme().text)));
         view.setTextContainerInset(NSSize::new(20.0, 8.0));
         view.setVerticallyResizable(true);
         view.setHorizontallyResizable(!setup.wraps);
@@ -332,7 +332,7 @@ impl Editor {
         scroll.setHasHorizontalScroller(!view.ivars().setup.wraps);
         // One that comes and goes would change where lines wrap.
         scroll.setAutohidesScrollers(!view.ivars().setup.wraps);
-        scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
+        scroll.setBackgroundColor(&color(theme().content_bg));
         scroll.setDocumentView(Some(&view));
         if text.len() <= MAX_LAID_OUT {
             layout.ensureLayoutForTextContainer(&container);
@@ -429,7 +429,7 @@ fn text_attributes(zoom: f64) -> Retained<NSDictionary<NSAttributedStringKey, An
     };
     let values: [Retained<AnyObject>; 4] = [
         font.into_super().into_super(),
-        color(DARK_MODERN.text).into_super().into_super(),
+        color(theme().text).into_super().into_super(),
         paragraph.into_super().into_super().into_super(),
         NSNumber::new_f64(lift.max(0.0)).into_super().into_super().into_super(),
     ];

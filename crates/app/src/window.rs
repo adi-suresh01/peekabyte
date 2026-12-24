@@ -19,12 +19,12 @@ use wisp_core::recovery::Recovered;
 use wisp_core::session::{TabState, WindowState};
 use wisp_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
 use wisp_core::text::TextBuffer;
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::{is_light, theme};
 #[cfg(feature = "drive")]
 use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
     NSLayoutAttribute, NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
@@ -51,6 +51,8 @@ use crate::watch::{Watcher, real_path};
 pub struct Window {
     this: Weak<Window>,
     ns: Retained<NSWindow>,
+    /// Shows and hides the sidebar.
+    hide_button: Retained<NSButton>,
     bar: Retained<TabBar>,
     split: Retained<NSSplitView>,
     sidebar: Retained<Sidebar>,
@@ -107,8 +109,6 @@ impl Window {
         // doubles the memory of everything on screen and gains nothing here.
         ns.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
         ns.setTitlebarAppearsTransparent(true);
-        ns.setBackgroundColor(Some(&color(DARK_MODERN.sidebar_bg)));
-        ns.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
         // As small as VS Code gets.
         ns.setContentMinSize(NSSize::new(400.0, 270.0));
         ns.center();
@@ -147,6 +147,7 @@ impl Window {
 
         let window = Rc::new_cyclic(|this: &Weak<Self>| Self {
             ns,
+            hide_button: hide,
             bar,
             split,
             sidebar,
@@ -176,6 +177,7 @@ impl Window {
             opened_outside: RefCell::default(),
             open_time: Cell::default(),
         });
+        window.set_colors();
         let weak = Rc::downgrade(&window);
         window.bar.on_event(move |event| {
             let Some(window) = weak.upgrade() else { return };
@@ -949,6 +951,26 @@ impl Window {
             None => image.fit(),
         }
         true
+    }
+
+    /// Shows everything in the colors of the theme in use.
+    pub fn restyle(&self) {
+        self.set_colors();
+        self.sidebar.restyle();
+        self.md.restyle();
+        self.bar.setNeedsDisplay(true);
+        self.toast.hide();
+        match self.shown_image() {
+            Some(image) => image.setNeedsDisplay(true),
+            None => self.reload(),
+        }
+    }
+
+    fn set_colors(&self) {
+        self.ns.setBackgroundColor(Some(&color(theme().sidebar_bg)));
+        let name = unsafe { if is_light() { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
+        self.ns.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+        self.hide_button.setContentTintColor(Some(&color(theme().text)));
     }
 
     pub fn set_zoom(&self, zoom: f64) {

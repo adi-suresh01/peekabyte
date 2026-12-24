@@ -1,7 +1,7 @@
 //! Test driver: runs commands from the file named by `WISP_DRIVE`, one per
 //! line, on the main thread. Only built with the `drive` feature.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_quartz_core::CALayer;
 use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
+use wisp_core::theme::Appearance;
 
 use crate::AppDelegate;
 use crate::image_view::ImageView;
@@ -49,6 +50,12 @@ thread_local! {
     static ANSWERS: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
     /// What will be picked the next time the app asks for a file or folder.
     static PICK: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// Stands in for the setting of macOS, so tests do not depend on it.
+    static SYSTEM_IS_LIGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn system_is_light() -> bool {
+    SYSTEM_IS_LIGHT.get()
 }
 
 /// The path a script picked, or nothing as if it had cancelled. `None` while no
@@ -229,6 +236,15 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 set(&|d| d.commands.push_front(line.to_owned()));
             }
         }
+        "theme" => app.set_appearance(match arg {
+            "light" => Appearance::Light,
+            "system" => Appearance::System,
+            _ => Appearance::Dark,
+        }),
+        "system" => {
+            SYSTEM_IS_LIGHT.set(arg == "light");
+            app.update_theme();
+        }
         "zoom" => app.zoom(match arg {
             "in" => Some(1),
             "out" => Some(-1),
@@ -248,7 +264,11 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let mut state = window.state();
             state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
             state["image_alive"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.image.as_ref()).map(|i| i.load().is_some()).into();
-            state["lines_across"] = window.frame_view().and_then(|v| lines_across(&v)).into();
+            let row = window.frame_view().and_then(|v| row_across(&v)).unwrap_or_default();
+            state["lines_across"] = (1..row.len()).filter(|x| row[*x] != row[x - 1]).collect();
+            // Near the left and right edge, clear of the scroll bar.
+            let hex = |x: usize| row.get(x).map(|p| p.to_le_bytes()).map(|[r, g, b, _]| format!("{r:02x}{g:02x}{b:02x}"));
+            state["edge_colors"] = serde_json::json!([hex(4), hex(row.len().saturating_sub(22))]);
             state["windows"] = app.ivars().windows.borrow().iter().map(|w| {
                 let w = w.state();
                 let tabs = w["tabs"].as_array().map_or(&[][..], Vec::as_slice);
@@ -292,9 +312,9 @@ fn draw_raised(top: &CALayer, layer: &CALayer, context: &CGContext) {
     }
 }
 
-/// Where the color changes along a line across the middle of the window. Reads
-/// the layers as they are on screen, so it also finds what should be gone.
-fn lines_across(view: &NSView) -> Option<Vec<usize>> {
+/// The pixels along a line across the middle of the window. Reads the layers as
+/// they are on screen, so it also finds what should be gone.
+fn row_across(view: &NSView) -> Option<Vec<u32>> {
     let size = view.bounds().size;
     let (width, height) = (size.width as usize, size.height as usize);
     let mut pixels = vec![0_u32; width * height];
@@ -305,6 +325,5 @@ fn lines_across(view: &NSView) -> Option<Vec<usize>> {
     top.renderInContext(&context);
     draw_raised(&top, &top, &context);
     drop(context);
-    let row = &pixels[height / 2 * width..][..width];
-    Some((1..width).filter(|x| row[*x] != row[x - 1]).collect())
+    Some(pixels[height / 2 * width..][..width].to_vec())
 }

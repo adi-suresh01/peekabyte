@@ -15,7 +15,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, ns_string};
 use wisp_core::quickopen::{list_files, rank};
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::render::color;
 use crate::tabbar::draw_text;
@@ -132,8 +132,8 @@ impl QuickOpen {
         field.setFrame(NSRect::new(NSPoint::new(EDGE + 4.0, 9.0), NSSize::new(size.width - 2.0 * EDGE - 8.0, 24.0)));
         field.setPlaceholderString(Some(ns_string!("Type part of a file name")));
         field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-        field.setTextColor(Some(&color(DARK_MODERN.text)));
-        field.setBackgroundColor(Some(&color(DARK_MODERN.input_bg)));
+        field.setTextColor(Some(&color(theme().text)));
+        field.setBackgroundColor(Some(&color(theme().input_bg)));
         field.setFocusRingType(NSFocusRingType::None);
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*this))) };
         this.addSubview(&field);
@@ -202,14 +202,14 @@ impl QuickOpen {
         let state = self.ivars();
         let bounds = self.bounds();
         let box_at = |r: NSRect, radius| NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius);
-        color(DARK_MODERN.quote_bar).set();
+        color(theme().quote_bar).set();
         box_at(bounds, 6.0).fill();
-        color(DARK_MODERN.sidebar_bg).set();
+        color(theme().sidebar_bg).set();
         let inner = NSRect::new(NSPoint::new(1.0, 1.0), NSSize::new(bounds.size.width - 2.0, bounds.size.height - 2.0));
         box_at(inner, 5.0).fill();
 
         let note = |text| {
-            draw_text(text, EDGE + 8.0, TOP + ROW / 2.0, 13.0, false, DARK_MODERN.tab_inactive_text);
+            draw_text(text, EDGE + 8.0, TOP + ROW / 2.0, 13.0, false, theme().tab_inactive_text);
         };
         let files = state.files.borrow();
         let Some(files) = &*files else { return note("Listing files\u{2026}") };
@@ -219,12 +219,12 @@ impl QuickOpen {
         for (row, i) in state.found.borrow().iter().enumerate() {
             let y = TOP + row as f64 * ROW;
             if row == state.chosen.get() {
-                color(DARK_MODERN.row_focused).set();
+                color(theme().row_focused).set();
                 box_at(NSRect::new(NSPoint::new(EDGE, y), NSSize::new(bounds.size.width - 2.0 * EDGE, ROW)), 3.0).fill();
             }
             let (folder, name) = files[*i].rsplit_once('/').unwrap_or(("", &files[*i]));
-            let end = draw_text(name, EDGE + 8.0, y + ROW / 2.0, 13.0, false, DARK_MODERN.text);
-            draw_text(folder, end + 8.0, y + ROW / 2.0, 11.5, false, DARK_MODERN.tab_inactive_text);
+            let end = draw_text(name, EDGE + 8.0, y + ROW / 2.0, 13.0, false, theme().text);
+            draw_text(folder, end + 8.0, y + ROW / 2.0, 11.5, false, theme().tab_inactive_text);
         }
     }
 

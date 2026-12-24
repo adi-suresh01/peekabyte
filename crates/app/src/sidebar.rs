@@ -14,9 +14,9 @@ use objc2_app_kit::{
     NSSplitViewDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableViewColumnAutoresizingStyle,
     NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
 use wisp_core::kind::{FileKind, classify};
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 use wisp_core::tree::{Entry, new_name_error, read_dir, rename};
 
 use crate::decode::file_url;
@@ -349,7 +349,6 @@ impl Sidebar {
         outline.setRowHeight(ROW);
         outline.setIntercellSpacing(NSSize::new(0.0, 0.0));
         outline.setIndentationPerLevel(10.0);
-        outline.setBackgroundColor(&color(DARK_MODERN.sidebar_bg));
         unsafe {
             outline.setOutlineTableColumn(Some(&column));
             outline.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -365,7 +364,6 @@ impl Sidebar {
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, WIDTH, height - HEADER));
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
-        scroll.setBackgroundColor(&color(DARK_MODERN.sidebar_bg));
         scroll.setDocumentView(Some(&outline));
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         outline.sizeLastColumnToFit();
@@ -375,6 +373,29 @@ impl Sidebar {
         view.addSubview(&title);
         let state = self.ivars();
         let _ = (state.outline.set(outline), state.title.set(title), state.view.set(view));
+        self.restyle();
+    }
+
+    /// Takes the colors of the theme in use.
+    pub fn restyle(&self) {
+        let (background, text) = (color(theme().sidebar_bg), color(theme().text));
+        for view in self.view().subviews() {
+            if let Some(scroll) = view.downcast_ref::<NSScrollView>() {
+                scroll.setBackgroundColor(&background);
+            } else if let Some(label) = view.downcast_ref::<NSTextField>() {
+                label.setTextColor(Some(&text));
+            } else if let Some(button) = view.downcast_ref::<NSButton>() {
+                button.setContentTintColor(Some(&text));
+            }
+        }
+        let outline = self.outline();
+        outline.setBackgroundColor(&background);
+        if self.ivars().is_naming.get() {
+            return;
+        }
+        // Only the rows, so that folders stay open and the chosen row stays chosen.
+        let rows = NSIndexSet::indexSetWithIndexesInRange(NSRange::new(0, outline.numberOfRows() as usize));
+        outline.reloadDataForRowIndexes_columnIndexes(&rows, &NSIndexSet::indexSetWithIndex(0));
     }
 
     pub fn view(&self) -> &NSView {
@@ -517,9 +538,9 @@ impl Sidebar {
         let mut x = 2.0;
         if state.kind == NodeKind::File {
             let (symbol, tint) = match classify(&state.path, &[], false) {
-                FileKind::Markdown => (ns_string!("text.alignleft"), DARK_MODERN.icon_markdown),
-                FileKind::Image => (ns_string!("photo"), DARK_MODERN.icon_image),
-                _ => (ns_string!("doc"), DARK_MODERN.icon_other),
+                FileKind::Markdown => (ns_string!("text.alignleft"), theme().icon_markdown),
+                FileKind::Image => (ns_string!("photo"), theme().icon_image),
+                _ => (ns_string!("doc"), theme().icon_other),
             };
             if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, None) {
                 let icon = NSImageView::imageViewWithImage(&image, mtm);
@@ -532,7 +553,7 @@ impl Sidebar {
         }
         let text = label(mtm, &state.name, NSFont::systemFontOfSize(13.0));
         if state.kind == NodeKind::Message {
-            text.setTextColor(Some(&color(DARK_MODERN.tab_inactive_text)));
+            text.setTextColor(Some(&color(theme().tab_inactive_text)));
         }
         text.setFrame(rect(x, 3.0, WIDTH - x - 4.0, 16.0));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
@@ -568,7 +589,7 @@ impl Sidebar {
         let Some(field) = cell.and_then(|c| unsafe { c.textField() }) else { return };
         field.setEditable(true);
         field.setDrawsBackground(true);
-        field.setBackgroundColor(Some(&color(DARK_MODERN.input_bg)));
+        field.setBackgroundColor(Some(&color(theme().input_bg)));
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
         self.ivars().cancelled.set(false);
         self.ivars().is_naming.set(true);
@@ -760,7 +781,7 @@ define_class!(
     impl Row {
         #[unsafe(method(drawSelectionInRect:))]
         fn draw_selection(&self, _: NSRect) {
-            let c = if self.isEmphasized() { DARK_MODERN.row_focused } else { DARK_MODERN.row_chosen };
+            let c = if self.isEmphasized() { theme().row_focused } else { theme().row_chosen };
             color(c).set();
             NSRectFill(self.bounds());
         }
@@ -775,7 +796,7 @@ fn changed_node(notification: &NSNotification) -> Option<Retained<Node>> {
 fn label(mtm: MainThreadMarker, text: &str, font: Retained<NSFont>) -> Retained<NSTextField> {
     let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     label.setFont(Some(&font));
-    let text_color: Retained<NSColor> = color(DARK_MODERN.text);
+    let text_color: Retained<NSColor> = color(theme().text);
     label.setTextColor(Some(&text_color));
     label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     label
@@ -793,7 +814,7 @@ pub fn icon_button(mtm: MainThreadMarker, symbol: &NSString, name: &NSString, ac
         button.setSymbolConfiguration(Some(&size));
     }
     button.setToolTip(Some(name));
-    button.setContentTintColor(Some(&color(DARK_MODERN.text)));
+    button.setContentTintColor(Some(&color(theme().text)));
     // A background only under the pointer, as VS Code has.
     button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
     button.setShowsBorderOnlyWhileMouseInside(true);

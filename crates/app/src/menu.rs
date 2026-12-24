@@ -54,6 +54,12 @@ pub fn install(mtm: MainThreadMarker) {
             hidden(item(mtm, "Zoom In", sel!(zoomIn:), "+", COMMAND)),
             item(mtm, "Zoom Out", sel!(zoomOut:), "-", COMMAND),
             item(mtm, "Actual Size", sel!(zoomReset:), "0", COMMAND),
+            separator(mtm),
+            submenu(mtm, "Theme", &[
+                item(mtm, "Dark", sel!(useDarkTheme:), "", COMMAND),
+                item(mtm, "Light", sel!(useLightTheme:), "", COMMAND),
+                item(mtm, "Same as macOS", sel!(useSystemTheme:), "", COMMAND),
+            ]),
         ]),
         ("Window", vec![
             item(mtm, "Minimize", sel!(performMiniaturize:), "m", COMMAND),
@@ -67,14 +73,19 @@ pub fn install(mtm: MainThreadMarker) {
         ]),
     ];
     for (title, items) in menus {
-        let title = NSString::from_str(title);
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
-        items.iter().for_each(|i| menu.addItem(i));
-        let holder = NSMenuItem::new(mtm);
-        holder.setSubmenu(Some(&menu));
-        bar.addItem(&holder);
+        bar.addItem(&submenu(mtm, title, &items));
     }
     NSApplication::sharedApplication(mtm).setMainMenu(Some(&bar));
+}
+
+fn submenu(mtm: MainThreadMarker, title: &str, items: &[Retained<NSMenuItem>]) -> Retained<NSMenuItem> {
+    let title = NSString::from_str(title);
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
+    items.iter().for_each(|i| menu.addItem(i));
+    let holder = NSMenuItem::new(mtm);
+    holder.setTitle(&title);
+    holder.setSubmenu(Some(&menu));
+    holder
 }
 
 fn item(

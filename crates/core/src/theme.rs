@@ -1,4 +1,9 @@
-//! Every color in the app. To change the theme, change or replace [`DARK_MODERN`].
+//! Every color in the app. A theme is one value of [`Theme`], and [`theme`] is the
+//! one in use.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
 
 /// Red, green, blue, alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,6 +15,48 @@ const fn rgb(hex: u32) -> Rgba {
 
 const fn white(alpha: u8) -> Rgba {
     Rgba(255, 255, 255, alpha)
+}
+
+const fn black(alpha: u8) -> Rgba {
+    Rgba(0, 0, 0, alpha)
+}
+
+/// What the user chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Dark,
+    Light,
+    /// As the rest of macOS.
+    System,
+}
+
+impl Appearance {
+    pub fn is_light(self, system_is_light: bool) -> bool {
+        match self {
+            Self::Dark => false,
+            Self::Light => true,
+            Self::System => system_is_light,
+        }
+    }
+}
+
+static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// The colors to draw with.
+pub fn theme() -> &'static Theme {
+    if is_light() { &LIGHT_MODERN } else { &DARK_MODERN }
+}
+
+pub fn is_light() -> bool {
+    IS_LIGHT.load(Ordering::Relaxed)
+}
+
+/// Changes the colors for what is drawn from now on. Returns whether they are
+/// different from before.
+pub fn set_light(light: bool) -> bool {
+    IS_LIGHT.swap(light, Ordering::Relaxed) != light
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +75,12 @@ pub struct Theme {
     pub inline_code_bg: Rgba,
     pub quote_bg: Rgba,
     pub quote_bar: Rgba,
+    /// The match that find is at, and all the others.
     pub find_match: Rgba,
+    pub find_others: Rgba,
+    pub line_number: Rgba,
+    pub line_number_active: Rgba,
+    pub error: Rgba,
     pub heading_rule: Rgba,
     pub table_header_rule: Rgba,
     pub table_row_rule: Rgba,
@@ -36,6 +88,10 @@ pub struct Theme {
     pub row_focused: Rgba,
     pub row_chosen: Rgba,
     pub input_bg: Rgba,
+    pub input_border: Rgba,
+    /// Boxes that float over the page.
+    pub panel_bg: Rgba,
+    pub panel_border: Rgba,
     pub icon_markdown: Rgba,
     pub icon_image: Rgba,
     pub icon_other: Rgba,
@@ -71,12 +127,19 @@ pub static DARK_MODERN: Theme = Theme {
     quote_bg: rgb(0x2B2B2B),
     quote_bar: rgb(0x616161),
     find_match: rgb(0x9E6A03),
+    find_others: Rgba(0xEA, 0x5C, 0x00, 0x55),
+    line_number: rgb(0x6E7681),
+    line_number_active: rgb(0xCCCCCC),
+    error: rgb(0xF85149),
     heading_rule: white(46),
     table_header_rule: white(176),
     table_row_rule: white(46),
     row_focused: rgb(0x04395E),
     row_chosen: rgb(0x37373D),
     input_bg: rgb(0x313131),
+    input_border: rgb(0x3C3C3C),
+    panel_bg: rgb(0x202020),
+    panel_border: rgb(0x454545),
     icon_markdown: rgb(0x519ABA),
     icon_image: rgb(0xA074C4),
     icon_other: rgb(0x9D9D9D),
@@ -91,3 +154,105 @@ pub static DARK_MODERN: Theme = Theme {
         variable: rgb(0x9CDCFE),
     },
 };
+
+/// VS Code's Light Modern.
+pub static LIGHT_MODERN: Theme = Theme {
+    sidebar_bg: rgb(0xF8F8F8),
+    content_bg: rgb(0xFFFFFF),
+    text: rgb(0x3B3B3B),
+    tab_active_text: rgb(0x3B3B3B),
+    accent: rgb(0x005FB8),
+    tab_inactive_text: rgb(0x616161),
+    border: rgb(0xE5E5E5),
+    link: rgb(0x005FB8),
+    code_bg: rgb(0xF8F8F8),
+    code_border: rgb(0xE5E5E5),
+    inline_code_text: rgb(0x3B3B3B),
+    inline_code_bg: rgb(0xE0E0E0),
+    quote_bg: rgb(0xF8F8F8),
+    quote_bar: rgb(0xE5E5E5),
+    find_match: rgb(0xA8AC94),
+    find_others: Rgba(0xEA, 0x5C, 0x00, 0x55),
+    line_number: rgb(0x6E7681),
+    line_number_active: rgb(0x171184),
+    error: rgb(0xC72E0F),
+    heading_rule: black(46),
+    table_header_rule: black(176),
+    table_row_rule: black(46),
+    row_focused: rgb(0xE8E8E8),
+    row_chosen: rgb(0xE4E6F1),
+    input_bg: rgb(0xFFFFFF),
+    input_border: rgb(0xCECECE),
+    panel_bg: rgb(0xF8F8F8),
+    panel_border: rgb(0xC8C8C8),
+    icon_markdown: rgb(0x498BA7),
+    icon_image: rgb(0x9068B0),
+    icon_other: rgb(0x868686),
+    code: CodeColors {
+        comment: rgb(0x008000),
+        string: rgb(0xA31515),
+        number: rgb(0x098658),
+        keyword: rgb(0x0000FF),
+        control: rgb(0xAF00DB),
+        function: rgb(0x795E26),
+        type_: rgb(0x267F99),
+        variable: rgb(0x001080),
+    },
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Contrast of two solid colors, as the web guidelines define it.
+    fn contrast(a: Rgba, b: Rgba) -> f64 {
+        let part = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let light = |c: Rgba| 0.2126 * part(c.0) + 0.7152 * part(c.1) + 0.0722 * part(c.2) + 0.05;
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_can_be_read_in_both_themes() {
+        for t in [&DARK_MODERN, &LIGHT_MODERN] {
+            let c = &t.code;
+            for (what, text, behind) in [
+                ("text", t.text, t.content_bg),
+                ("sidebar", t.text, t.sidebar_bg),
+                ("chosen row", t.text, t.row_focused),
+                ("chosen row without focus", t.text, t.row_chosen),
+                ("other tabs", t.tab_inactive_text, t.sidebar_bg),
+                ("link", t.link, t.content_bg),
+                ("inline code", t.inline_code_text, t.inline_code_bg),
+                ("input", t.text, t.input_bg),
+                ("line numbers", t.line_number, t.content_bg),
+                ("error", t.error, t.panel_bg),
+                ("found", t.text, t.find_match),
+                ("comment", c.comment, t.code_bg),
+                ("string", c.string, t.code_bg),
+                ("number", c.number, t.code_bg),
+                ("keyword", c.keyword, t.code_bg),
+                ("control", c.control, t.code_bg),
+                ("function", c.function, t.code_bg),
+                ("type", c.type_, t.code_bg),
+                ("variable", c.variable, t.code_bg),
+            ] {
+                let is = contrast(text, behind);
+                // Two colors of VS Code that are weak on purpose.
+                let least = if what == "found" || what == "line numbers" { 2.8 } else { 4.0 };
+                assert!(is >= least, "{what}: {is:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_choice_decides_unless_it_is_left_to_the_system() {
+        assert!(!Appearance::Dark.is_light(true));
+        assert!(Appearance::Light.is_light(false));
+        assert!(Appearance::System.is_light(true));
+        assert!(!Appearance::System.is_light(false));
+    }
+}

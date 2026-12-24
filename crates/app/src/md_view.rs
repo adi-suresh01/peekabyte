@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSCursor, NSCursorAttributeName, NSScrollView, NSTextContainer, NSTextStorage, NSView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize};
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::images::Images;
 use crate::page::{PageLayout, PageView, scroll_to_char, top_char};
@@ -62,7 +62,6 @@ impl MdView {
         page.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         page.setTextContainerInset(NSSize::new(SIDE_PADDING, TOP_PADDING));
-        page.setBackgroundColor(&color(DARK_MODERN.content_bg));
         page.setUsesFindBar(true);
         page.setIncrementalSearchingEnabled(true);
         // Links already carry their color, so only the pointer is set here.
@@ -76,9 +75,17 @@ impl MdView {
         // it has to be laid out a second time.
         scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(true);
-        scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
         scroll.setDocumentView(Some(&page));
-        Self { scroll, page, storage, shown: RefCell::default(), images: Images::new(mtm) }
+        let view = Self { scroll, page, storage, shown: RefCell::default(), images: Images::new(mtm) };
+        view.restyle();
+        view
+    }
+
+    /// Takes the background of the theme in use. The text has its own colors.
+    pub fn restyle(&self) {
+        let background = color(theme().content_bg);
+        self.page.setBackgroundColor(&background);
+        self.scroll.setBackgroundColor(&background);
     }
 
     pub fn view(&self) -> &NSView {

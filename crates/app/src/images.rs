@@ -19,7 +19,7 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGContext, CGImage};
 use objc2_foundation::{NSDictionary, NSIntersectsRect, NSPoint, NSRect, NSSize, NSString};
 use wisp_core::kind::ImageSource;
-use wisp_core::theme::DARK_MODERN;
+use wisp_core::theme::theme;
 
 use crate::decode::{Data, Info, MAX_SIDE};
 use crate::download::Downloads;
@@ -301,7 +301,7 @@ define_class!(
                 return;
             }
             let font: Retained<AnyObject> = NSFont::systemFontOfSize(14.0).into_super().into_super();
-            let text_color: Retained<AnyObject> = color(DARK_MODERN.text).into_super().into_super();
+            let text_color: Retained<AnyObject> = color(theme().text).into_super().into_super();
             let look = NSDictionary::from_retained_objects(
                 &[unsafe { NSFontAttributeName }, unsafe { NSForegroundColorAttributeName }],
                 &[font, text_color],
