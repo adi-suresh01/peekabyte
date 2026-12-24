@@ -1082,6 +1082,36 @@ fn a_flicked_page_is_not_kept_several_times() {
 }
 
 #[test]
+fn only_a_page_that_rushes_past_is_less_sharp() {
+    // Each step then needs new pictures of all that is seen, while the screen still
+    // shows the last few. Nobody can read it, so it gets a quarter of the pixels.
+    let text = "Some `code` and [a link](b.md) in a line of text.\n\n".repeat(4000);
+    let flick = &|script: &str| {
+        let s = Folder::new(&[("a.md", &text)]).drive(&format!("open a.md\n{script}"));
+        let sharp = |key: &str| s[key].as_f64().unwrap();
+        (s["may_flick"].as_bool().unwrap() && sharp("scale") > 1.0).then(|| (sharp("least_sharp"), sharp("sharpness"), sharp("scroll")))
+    };
+    let scripts = [
+        "flick 1500\nwait-flick\nwait 300",
+        "flick 1500\nwait-flick\nflick -900\nwait-flick\nwait 300",
+        "flick 60\nwait-flick",
+        "scroll-y 9000\nwait 200\nscroll-y 30000\nwait-flick",
+    ];
+    let done: Vec<_> = std::thread::scope(|s| {
+        let runs = scripts.map(|script| s.spawn(move || flick(script)));
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let [Some(rushing), Some(back), Some(reading), Some(jumping)] = done[..] else {
+        return eprintln!("skipped: it takes a sharp screen and a terminal that may send events");
+    };
+    assert!(rushing.2 > 9000.0 && back.2 > 1000.0 && reading.2 > 500.0 && jumping.2 > 9000.0, "they all moved");
+    assert_eq!((rushing.0, rushing.1), (0.5, 1.0), "less sharp on the way, and sharp again after");
+    assert_eq!((back.0, back.1), (0.5, 1.0));
+    assert_eq!((reading.0, reading.1), (1.0, 1.0));
+    assert_eq!((jumping.0, jumping.1), (1.0, 1.0));
+}
+
+#[test]
 fn drawings_are_not_kept_as_pixels_unless_they_are_slow() {
     let dot = |i: u32| format!("<circle cx='{}' cy='{}' r='9' fill='none' stroke='#ff0000'/>", i % 1999, i % 997);
     let slow = SVG.replace("</svg>", &((0..60_000).map(dot).collect::<String>() + "</svg>"));
@@ -1095,6 +1125,21 @@ fn drawings_are_not_kept_as_pixels_unless_they_are_slow() {
     assert_eq!(show("open quick.svg\nwait-images\nzoom in"), 0);
     assert_eq!(show("open quick.md\nwait-images\nopen b.md\nopen quick.md"), 0);
     assert!(show("open slow.md") > 1_000_000);
+}
+
+#[test]
+fn drawings_out_of_sight_are_let_go_without_a_pause() {
+    // The second time past, they are made right when they are drawn.
+    let names: Vec<_> = (0..30).map(|i| format!("{i}.svg")).collect();
+    let page: String = names.iter().map(|n| format!("![x]({n})\n\n{}", "Text.\n\n".repeat(20))).collect();
+    let tall = SVG.replacen("<svg", "<svg id='tall'", 1);
+    let mut files = vec![("a.md", page.as_str())];
+    files.extend(names.iter().map(|n| (n.as_str(), tall.as_str())));
+    let past = |wait: &str| (0..80).map(|i| format!("scroll-y {}{wait}\n", i * 500)).collect::<String>();
+    let s = Folder::new(&files).drive(&format!("open a.md\nwait-images\n{}{}", past("\nwait-images"), past("")));
+    assert_eq!(s["images"]["loads"], 30, "all of them were seen");
+    let kept = s["images"]["shown"].as_u64().unwrap();
+    assert!((1..=8).contains(&kept), "{kept} are kept");
 }
 
 #[test]

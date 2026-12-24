@@ -268,6 +268,21 @@ A step of 60 points takes 1.7 ms of processor time instead of 4.0, because nothi
 drawn twice. Strips of 64 points take 1.9 ms and about as much memory. Strips of 400 take
 1.4 ms and up to 20 MB more.
 
+Flicks can be much faster than that, and interrupt each other. The installed app reached
+143 MB that way. The highest figures of one run each, in MB, on the same document with its
+40 diagrams, before and after a rushing page was drawn less sharp and drawings out of sight
+were dropped at once:
+
+| Flicks | Before | After |
+|---|---|---|
+| 600 points per event, a new one every 0.35 seconds | 71 | 38 |
+| 1200, the same for longer | 89 | 45 |
+| 2500, the same | 79 | 45 |
+| 1500, down and up, each until it stops | 87 | 49 |
+
+In the longer run, the typical figure went from 53 to 30. Runs have to be made one at a
+time: windows that cover each other take less. The 143 MB were not reached in a test.
+
 Screenshots of both versions were compared in ten situations: selected text, search
 marks, both themes, zoom, a smaller window, raw text and back, tables and diagrams. The
 pages are the same in all of them, apart from differences of at most 2 in 255 in one.

@@ -35,6 +35,8 @@ pub struct Driver {
     most: u64,
     /// The most that the page had in pictures while flicked, in times of what is seen.
     pictures: f64,
+    /// The least sharp that any part of the page was while flicked. 1 is all pixels.
+    least_sharp: f64,
     /// How long each step through a PDF took, with everything on it.
     steps: Vec<Duration>,
     /// Where the color that was looked for is.
@@ -45,7 +47,7 @@ pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("PEEKABYTE_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("PEEKABYTE_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, pictures: 0.0, steps: Vec::new(), color_at: None });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, pictures: 0.0, least_sharp: 1.0, steps: Vec::new(), color_at: None });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -92,11 +94,16 @@ pub fn answer(buttons: &[&str]) -> Option<usize> {
 }
 
 static FLICKING: AtomicBool = AtomicBool::new(false);
+/// Counts flicks. A new one ends the one before, as a finger on the trackpad does.
+static FLICKS: AtomicU64 = AtomicU64::new(0);
 static MOST: AtomicU64 = AtomicU64::new(0);
 
 /// Sends what macOS sends for a flick on a trackpad: the finger, speeding up, and
-/// then the page rolling on. Notes the most memory used on the way.
+/// then the page rolling on. Goes back up if `fastest` is below zero. Notes the most
+/// memory used on the way.
 fn flick(fastest: f64, window: i64, place: NSPoint, inside: NSPoint) {
+    let number = FLICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    let is_last = || FLICKS.load(Ordering::Relaxed) == number;
     let send = |delta: f64, phase: i64, rolling: i64| {
         let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta as i32, 0, 0).expect("it can be made");
         let set = |field, value| CGEvent::set_integer_value_field(Some(&event), field, value);
@@ -122,12 +129,14 @@ fn flick(fastest: f64, window: i64, place: NSPoint, inside: NSPoint) {
     send(0.0, 4, 0);
     let mut speed = fastest;
     send(-speed, 0, 1);
-    while speed > 1.0 {
+    while speed.abs() > 1.0 && is_last() {
         speed *= 0.965;
         send(-speed, 0, 2);
     }
     send(0.0, 0, 3);
-    FLICKING.store(false, Ordering::Relaxed);
+    if is_last() {
+        FLICKING.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Runs at most one line, so the app draws between commands. Commands joined by
@@ -202,6 +211,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             set(&|d| {
                 d.most = d.most.max(MOST.load(Ordering::Relaxed));
                 d.pictures = d.pictures.max(pictures);
+                d.least_sharp = d.least_sharp.min(page.sharpness());
             });
         }
         "click-link" => window.md().click_link(arg.parse().expect("click-link takes a number")),
@@ -527,6 +537,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             state["diagram_us"] = (crate::drawings::SLOWEST.get().as_micros() as u64).into();
             state["color_at"] = serde_json::json!(app.ivars().driver.borrow().as_ref().and_then(|d| d.color_at));
             state["pictures"] = app.ivars().driver.borrow().as_ref().map(|d| d.pictures).into();
+            state["least_sharp"] = app.ivars().driver.borrow().as_ref().map(|d| d.least_sharp).into();
+            state["sharpness"] = window.md().page().sharpness().into();
+            state["scale"] = window.md().view().window().map(|w| w.backingScaleFactor()).into();
             state["may_flick"] = objc2_core_graphics::CGPreflightPostEventAccess().into();
             state["most_mb"] = app.ivars().driver.borrow().as_ref().map(|d| d.most >> 20).into();
             let mut steps = app.ivars().driver.borrow().as_ref().map_or_else(Vec::new, |d| d.steps.clone());

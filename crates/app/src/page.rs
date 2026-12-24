@@ -157,6 +157,12 @@ impl PageView {
         }
     }
 
+    /// Some time after it rushed past.
+    pub fn calm_down(&self) {
+        self.ivars().strips.stop_waiting();
+        self.cover();
+    }
+
     /// Lets go of what is drawn.
     pub fn clear(&self) {
         self.ivars().strips.clear();
@@ -215,6 +221,14 @@ impl PageView {
         };
         let tables = self.ivars().tables.borrow();
         tables.iter().filter_map(|t| t.first_row().map(edges).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))).collect()
+    }
+
+    /// How sharp the least sharp part on show is. 1 is with all the pixels of the screen.
+    #[cfg(feature = "drive")]
+    pub fn sharpness(&self) -> f64 {
+        let scale = self.window().map_or(1.0, |w| w.backingScaleFactor());
+        let strips = self.layer().and_then(|l| unsafe { l.sublayers() });
+        strips.iter().flatten().map(|s| s.contentsScale() / scale).fold(1.0, f64::min)
     }
 
     #[cfg(feature = "drive")]

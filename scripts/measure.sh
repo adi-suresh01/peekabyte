@@ -145,7 +145,7 @@ scroll() {
   start "$name" <<< "open $tmp/$name.md
 wait 5000
 $(seq -f 'scroll-y %.0f' 60 60 12000)
-$(for _ in 1 2 3 4; do echo "flick 300"; echo wait-flick; done)
+$(for speed in 300 300 1500 -1500 1500 -1500; do echo "flick $speed"; echo wait-flick; done)
 state $tmp/$name.state"
   await "$tmp/$name.state" "$name"
   check "scroll #$1, most" "$(grep -oE '"most_mb":[0-9]+' "$tmp/$name.state" | cut -d: -f2)" "$limit_scroll"

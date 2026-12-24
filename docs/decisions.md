@@ -128,6 +128,14 @@ costs. Where nothing is said about VS Code, Peekabyte does the same.
   and up to three more when the page moves fast.
 - So the app puts strips of 128 points on the page. Each is drawn once and then only
   moves. Those that are gray take half of the memory, which macOS decides by itself.
+- A page that rushes past still needs new strips for the whole window with each step, while
+  the screen shows the last few steps. So strips drawn during a rush have one pixel per
+  point, a quarter of the memory. A rush is two steps in a row of more than an eighth of
+  the window. One such step is a jump, which is sharp at once.
+- When the page slows down, one strip turns sharp with each step, and all of them once it
+  has stood still for 0.08 seconds. All at once while it moves took 5 to 8 MB more.
+- Drawings out of sight are dropped while scrolling goes on, down to about six, because
+  making one again takes a millisecond.
 - The strips are layers, not views. The picture of a view also covers what can be seen
   around it, which made it worse than before: 256 MB.
 - A page that draws itself also draws the layers on it. The strips have to stay out of

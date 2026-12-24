@@ -30,8 +30,9 @@ use crate::render::color;
 /// Images may take this much memory in total while scrolling goes on. The ones
 /// drawn last stay, and what is on screen always does.
 const MAX_BYTES: usize = 24 << 20;
-/// About what the lines of a drawing take.
-const DRAWING: usize = 1 << 20;
+/// What a drawing counts for in that. It takes less than one megabyte, but making it
+/// again takes about a millisecond, so few of them are worth keeping.
+const DRAWING: usize = 4 << 20;
 /// After this long without scrolling, only images close to the screen stay.
 const PAUSE: Duration = Duration::from_secs(1);
 /// A drawing that takes longer than this on the page is turned into pixels.
@@ -131,11 +132,13 @@ impl Images {
         slot.drawn = self.0.clock.get();
         slot.frame = frame;
         self.0.rest_soon(view);
-        let (Some(info), Some(data)) = (slot.info, &slot.data) else { return !slot.failed };
         // Quick enough to do it right here, so that nothing appears late.
         if slot.ready.is_none() && slot.is_quick == Some(true) {
-            slot.ready = data.drawing().map(Ready::Drawing);
+            slot.ready = slot.data.as_ref().and_then(Data::drawing).map(Ready::Drawing);
+            make_room(&mut slots, source, view);
         }
+        let Some(slot) = slots.get_mut(source) else { return true };
+        let (Some(info), Some(data)) = (slot.info, &slot.data) else { return !slot.failed };
         match &slot.ready {
             Some(Ready::Pixels(pixels)) => draw_pixels(pixels, frame),
             Some(Ready::Drawing(drawing)) => {
@@ -251,18 +254,7 @@ impl Inner {
         }
         slot.ready = ready;
         let frame = slot.frame;
-
-        let mut total: usize = slots.values().map(Slot::bytes).sum();
-        // macOS may draw a little more than can be seen, to scroll smoothly.
-        let on_screen = [view.visibleRect(), view.preparedContentRect()];
-        let is_on_screen = |slot: &Slot| on_screen.iter().any(|r| NSIntersectsRect(*r, slot.frame));
-        while total > MAX_BYTES {
-            // One on screen would be loaded again at once, and push out another.
-            let others = slots.iter_mut().filter(|(s, slot)| *s != source && slot.ready.is_some() && !is_on_screen(slot));
-            let Some((_, oldest)) = others.min_by_key(|(_, slot)| slot.drawn) else { break };
-            total -= oldest.bytes();
-            oldest.let_go();
-        }
+        make_room(&mut slots, source, view);
         Some(frame)
     }
 
@@ -338,6 +330,21 @@ impl Inner {
                 handler();
             }
         });
+    }
+}
+
+/// Lets go of the images drawn longest ago, until the rest is within the limit.
+fn make_room(slots: &mut HashMap<ImageSource, Slot>, newest: &ImageSource, view: &NSView) {
+    let mut total: usize = slots.values().map(Slot::bytes).sum();
+    // macOS may draw a little more than can be seen, to scroll smoothly.
+    let on_screen = [view.visibleRect(), view.preparedContentRect()];
+    let is_on_screen = |slot: &Slot| on_screen.iter().any(|r| NSIntersectsRect(*r, slot.frame));
+    while total > MAX_BYTES {
+        // One on screen would be loaded again at once, and push out another.
+        let others = slots.iter_mut().filter(|(s, slot)| *s != newest && slot.ready.is_some() && !is_on_screen(slot));
+        let Some((_, oldest)) = others.min_by_key(|(_, slot)| slot.drawn) else { break };
+        total -= oldest.bytes();
+        oldest.let_go();
     }
 }
 
