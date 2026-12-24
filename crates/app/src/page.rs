@@ -6,11 +6,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer, NSTextView,
+    NSApplication, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer, NSTextStorage, NSTextView,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, NSString};
 
-use crate::render::{CELL_END, MARKER_START, TableFit};
+use crate::render::{CELL_END, MARKER_START, SOURCE, TableFit};
 
 type LinkHandler = Box<dyn Fn(&str)>;
 
@@ -149,7 +149,7 @@ impl PageView {
                     NSRange::new(at, end - at),
                 )
             };
-            let text = storage.string().substringWithRange(run).to_string();
+            let text = with_sources(&storage, run);
             out.push_str(if cell_end.is_some() { "\t" } else { &text });
             at = run.location + run.length;
         }
@@ -163,6 +163,26 @@ impl PageView {
         }
         clean
     }
+}
+
+/// A piece of text with the source of each diagram in its place.
+fn with_sources(storage: &NSTextStorage, range: NSRange) -> String {
+    let text = storage.string().substringWithRange(range).to_string();
+    if !text.contains('\u{fffc}') {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = range.location;
+    for c in text.chars() {
+        let name = NSString::from_str(SOURCE);
+        let source = (c == '\u{fffc}').then(|| unsafe { storage.attribute_atIndex_effectiveRange(&name, at, std::ptr::null_mut()) });
+        match source.flatten().and_then(|s| s.downcast::<NSString>().ok()) {
+            Some(source) => out += &source.to_string(),
+            None => out.push(c),
+        }
+        at += c.len_utf16();
+    }
+    out
 }
 
 /// The character at the top of the visible area. `None` at the very top.

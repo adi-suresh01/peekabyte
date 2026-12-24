@@ -34,13 +34,15 @@ pub struct Driver {
     most: u64,
     /// How long each step through a PDF took, with everything on it.
     steps: Vec<Duration>,
+    /// Where the color that was looked for is.
+    color_at: Option<[usize; 4]>,
 }
 
 pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("WISP_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("WISP_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, steps: Vec::new() });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, steps: Vec::new(), color_at: None });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -351,6 +353,19 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             window.sidebar().start_name(&place(path), command == "type-new");
             window.sidebar().finish_name(Some(name));
         }
+        // Where a color is in the window, as left, bottom, right and top.
+        "find-color" => {
+            let [r, g, b] = [0, 2, 4].map(|i| u8::from_str_radix(&arg[i..i + 2], 16).expect("takes a color"));
+            window.draw_now();
+            let (width, pixels) = window.frame_view().and_then(|v| pixels(&v)).expect("the window has pixels");
+            let at = edges_of(&pixels, width, Rgba::solid(r, g, b));
+            set(&|d| d.color_at = at);
+        }
+        "wait-diagrams" => {
+            if window.md().diagrams().is_waiting() {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            }
+        }
         "count-memory" => app.count_memory(),
         "toggle-memory" => {
             let () = unsafe { msg_send![app, toggleMemory: None::<&AnyObject>] };
@@ -382,8 +397,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         }
         "wait-images" => {
             // Images load when they are first drawn, so make sure that has happened.
+            // Under load, the window can take a while to appear.
             window.draw_now();
-            if !window.images().is_idle() {
+            if !window.has_drawn() || !window.images().is_idle() {
                 set(&|d| d.commands.push_front(line.to_owned()));
             }
         }
@@ -436,7 +452,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 let dirty = tabs.iter().any(|t| t["dirty"] == true);
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
-            state["footprint_mb"] = (crate::memory::footprint() >> 20).into();
+            state["color_at"] = serde_json::json!(app.ivars().driver.borrow().as_ref().and_then(|d| d.color_at));
             state["most_mb"] = app.ivars().driver.borrow().as_ref().map(|d| d.most >> 20).into();
             let mut steps = app.ivars().driver.borrow().as_ref().map_or_else(Vec::new, |d| d.steps.clone());
             steps.sort_unstable();

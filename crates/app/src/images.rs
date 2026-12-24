@@ -165,6 +165,11 @@ impl Images {
         self.0.downloads.borrow_mut().take();
     }
 
+    #[cfg(feature = "drive")]
+    pub fn has_drawn(&self) -> bool {
+        self.0.clock.get() > 0
+    }
+
     /// Whether nothing is loading.
     #[cfg(feature = "drive")]
     pub fn is_idle(&self) -> bool {

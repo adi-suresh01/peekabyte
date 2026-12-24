@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -15,17 +16,19 @@ use objc2_app_kit::{
     NSFontDescriptorSymbolicTraits, NSFontWeight, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold,
     NSForegroundColorAttributeName, NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
     NSStrikethroughStyleAttributeName, NSTextAlignment, NSTextBlock, NSTextBlockLayer, NSTextBlockValueType,
-    NSTextBlockVerticalAlignment, NSTextTab, NSTextTable, NSTextTableBlock,
+    NSTextBlockVerticalAlignment, NSTextTab, NSTextTable, NSTextTableBlock, NSToolTipAttributeName,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString,
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString, ns_string,
 };
-use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style};
+use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style, is_diagram};
+use wisp_core::drawing::Drawing;
 use wisp_core::highlight::{TokenKind, highlight};
 use wisp_core::kind::{Target, resolve_image, resolve_link};
 use wisp_core::refs::{Reference, parse as parse_reference};
 use wisp_core::theme::{Rgba, theme};
 
+use crate::diagrams::Diagrams;
 use crate::images::{Images, attachment};
 use crate::text_box::{BoxLook, TextBox};
 
@@ -46,9 +49,13 @@ const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
 pub const MARKER_START: &str = "\u{200b}\t";
 /// Attribute on the line break that ends a table cell with another to its right.
 pub const CELL_END: &str = "WispCellEnd";
+/// Attribute on a diagram, holding the text it was made from.
+pub const SOURCE: &str = "WispSource";
 /// Links to a file that the document names in code start with this, followed by
 /// the lines, as in `4-9`, a colon and the path.
 pub const FILE_LINK: &str = "wisp-file:";
+/// Clicks on a diagram lead to this, followed by its text.
+pub const DIAGRAM_LINK: &str = "wisp-diagram:";
 /// Links that open and close a section start with this.
 pub const DETAILS_LINK: &str = "wisp-details:";
 
@@ -59,6 +66,7 @@ pub struct RenderOptions<'a> {
     /// Folder of the document, which images are relative to.
     pub base_dir: &'a Path,
     pub images: &'a Images,
+    pub diagrams: &'a Diagrams,
 }
 
 pub struct Rendered {
@@ -310,7 +318,29 @@ impl<'a> Renderer<'a> {
         }
     }
 
+    /// Adds a diagram in place of its text.
+    fn diagram(&mut self, drawing: Rc<Drawing>, text: &str, place: &Place) {
+        let start = self.len;
+        let look = Look { align: Align::Center, ..BODY };
+        self.push("\u{fffc}");
+        self.set(start, unsafe { NSAttachmentAttributeName }, &self.options.diagrams.attachment(drawing, self.zoom));
+        self.set(start, &NSString::from_str(SOURCE), &NSString::from_str(&format!("```mermaid\n{text}\n```")));
+        self.set(start, unsafe { NSLinkAttributeName }, &NSString::from_str(&format!("{DIAGRAM_LINK}{text}")));
+        self.set(start, unsafe { NSToolTipAttributeName }, ns_string!("Click to see it large"));
+        self.push("\n");
+        let font = self.font(BODY_SIZE, Weight::Regular, false, false);
+        self.set(start, unsafe { NSFontAttributeName }, &font);
+        self.has_image = true;
+        self.paragraph_style(start, look, place);
+    }
+
     fn code(&mut self, lang: Option<&str>, text: &str, place: &Place) {
+        if is_diagram(lang)
+            && let Some(drawing) = self.options.diagrams.get(text)
+        {
+            let place = &self.lone_marker(place);
+            return self.diagram(drawing, text, place);
+        }
         let place = &self.lone_marker(place);
         let look_of_box = BoxLook {
             fill: Some(theme().code_bg),

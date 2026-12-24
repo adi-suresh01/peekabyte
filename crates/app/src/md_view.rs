@@ -15,6 +15,7 @@ use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRa
 use wisp_core::refs::Outcome;
 use wisp_core::theme::theme;
 
+use crate::diagrams::Diagrams;
 use crate::images::Images;
 use crate::layout::TextLayout;
 use crate::page::{PageView, scroll_to_char, top_char};
@@ -32,6 +33,7 @@ pub struct MdView {
     layout: Retained<TextLayout>,
     shown: RefCell<Shown>,
     images: Images,
+    diagrams: Diagrams,
 }
 
 /// What is known about the document on screen, besides its text.
@@ -82,7 +84,7 @@ impl MdView {
         scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(true);
         scroll.setDocumentView(Some(&page));
-        let view = Self { scroll, page, storage, layout, shown: RefCell::default(), images: Images::new(mtm) };
+        let view = Self { scroll, page, storage, layout, shown: RefCell::default(), images: Images::new(mtm), diagrams: Diagrams::new(mtm) };
         view.restyle();
         view
     }
@@ -102,6 +104,10 @@ impl MdView {
         &self.images
     }
 
+    pub fn diagrams(&self) -> &Diagrams {
+        &self.diagrams
+    }
+
     pub fn page(&self) -> &PageView {
         &self.page
     }
@@ -114,6 +120,8 @@ impl MdView {
         self.layout.set_marks(Vec::new(), 0);
         self.page.set_tables(rendered.tables);
         self.storage.setAttributedString(&rendered.text);
+        #[cfg(feature = "drive")]
+        self.layout.has_drawn().set(false);
         let named = rendered.named.into_iter().map(|(at, n)| (at, n, Outcome::Unknown)).collect();
         *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors, named };
         self.page.lay_out();
@@ -176,6 +184,7 @@ impl MdView {
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
         self.images.clear();
+        self.diagrams.clear();
     }
 
     /// Source offset of whatever is at the top of the view.

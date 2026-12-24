@@ -9,18 +9,21 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::Bool;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSRectFill, NSView};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSEvent, NSEventModifierFlags, NSRectFill, NSView};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::CGImage;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
 use objc2_image_io::CGAnimateImageAtURLWithBlock;
+use wisp_core::drawing::Drawing;
 use wisp_core::kind::ImageSource;
 use wisp_core::theme::theme;
 
 use crate::decode::{cf_url, file_url};
+use crate::diagrams::draw_in;
 use crate::images::{Images, draw_pixels};
 use crate::render::color;
+use crate::sidebar::icon_button;
 
 /// The steps VS Code uses.
 const STEPS: [f64; 18] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.5, 2.0, 3.0, 5.0, 7.0, 10.0, 15.0, 20.0];
@@ -28,6 +31,8 @@ const STEPS: [f64; 18] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.5,
 pub struct State {
     images: Images,
     source: RefCell<Option<(ImageSource, NSSize)>>,
+    /// A diagram in place of an image from a file.
+    drawing: RefCell<Option<Rc<Drawing>>>,
     /// `None` fits the image to the view.
     zoom: Cell<Option<f64>>,
     /// The point of the image in the middle of the view.
@@ -73,12 +78,25 @@ define_class!(
                 NSPoint::new((middle.x - center.x * zoom).round(), (middle.y - center.y * zoom).round()),
                 NSSize::new(size.width * zoom, size.height * zoom),
             );
+            if let Some(drawing) = &*state.drawing.borrow() {
+                return draw_in(drawing, frame);
+            }
             match &*state.frame.borrow() {
                 Some(pixels) => draw_pixels(pixels, frame),
                 None => {
                     state.images.draw(source, frame, self);
                 }
             }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if event.charactersIgnoringModifiers().is_some_and(|c| c.to_string() == "\u{1b}") {
+                let app = NSApplication::sharedApplication(self.mtm());
+                unsafe { app.sendAction_to_from(sel!(putFindAway:), None, Some(self)) };
+                return;
+            }
+            unsafe { msg_send![super(self), keyDown: event] }
         }
 
         #[unsafe(method(mouseDown:))]
@@ -118,6 +136,7 @@ impl ImageView {
         let state = State {
             images: Images::new(mtm),
             source: RefCell::default(),
+            drawing: RefCell::default(),
             zoom: Cell::default(),
             center: Cell::default(),
             dragged: Cell::default(),
@@ -141,12 +160,32 @@ impl ImageView {
         true
     }
 
+    /// Shows a diagram that is not in a file of its own, with a button to put it
+    /// away. It has its own size, even if it does not fit.
+    pub fn show_drawing(&self, drawing: Rc<Drawing>) {
+        self.clear();
+        let size = NSSize::new(drawing.width.into(), drawing.height.into());
+        // Never looked up, because the drawing comes first.
+        *self.ivars().source.borrow_mut() = Some((ImageSource::Unsupported, size));
+        *self.ivars().drawing.borrow_mut() = Some(drawing);
+        let fits = self.fit_zoom() >= 1.0;
+        self.ivars().zoom.set((!fits).then_some(1.0));
+        // Where one starts to read.
+        self.move_to(if fits { NSPoint::new(size.width / 2.0, size.height / 2.0) } else { NSPoint::new(0.0, 0.0) });
+        let close = icon_button(self.mtm(), ns_string!("xmark"), ns_string!("Close (Escape)"), sel!(putFindAway:));
+        let side = 30.0;
+        close.setFrame(NSRect::new(NSPoint::new(self.bounds().size.width - side - 12.0, 12.0), NSSize::new(side, side)));
+        close.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);
+        self.addSubview(&close);
+    }
+
     /// Drops the image and its pixels.
     pub fn clear(&self) {
         let state = self.ivars();
         state.stop.borrow().set(true);
         state.frame.borrow_mut().take();
         state.source.borrow_mut().take();
+        state.drawing.borrow_mut().take();
         state.zoom.set(None);
         state.images.clear();
         self.setNeedsDisplay(true);

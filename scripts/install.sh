@@ -26,7 +26,8 @@ new=$tmp/Wisp.app
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 cp crates/app/Info.plist "$new/Contents/Info.plist"
 cp crates/app/icon.icns "$new/Contents/Resources/icon.icns"
-cp target/release/wisp "$new/Contents/MacOS/wisp"
+cp target/release/wisp target/release/wisp-diagram "$new/Contents/MacOS/"
+codesign --force --sign - "$new/Contents/MacOS/wisp-diagram"
 codesign --force --sign - "$new"
 
 mkdir -p "$(dirname "$app")" "$(dirname "$command")"

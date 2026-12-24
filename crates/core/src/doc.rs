@@ -82,10 +82,31 @@ impl Document {
         Self { blocks: vec![Block { kind: BlockKind::Paragraph { text, align: Align::Left }, src: 0..0 }], footnotes: None }
     }
 
+    /// The texts of all Mermaid diagrams.
+    pub fn diagrams(&self) -> Vec<&str> {
+        fn look<'a>(blocks: &'a [Block], found: &mut Vec<&'a str>) {
+            for block in blocks {
+                match &block.kind {
+                    BlockKind::Code { lang, text } if is_diagram(lang.as_deref()) => found.push(text),
+                    BlockKind::Quote(inner) | BlockKind::Details { body: inner, .. } => look(inner, found),
+                    BlockKind::List { items, .. } => items.iter().for_each(|i| look(&i.blocks, found)),
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(&self.blocks, &mut found);
+        found
+    }
+
     /// The words of the document without styling, one line per block.
     pub fn plain_text(&self) -> String {
         blocks_text(&self.blocks)
     }
+}
+
+pub fn is_diagram(lang: Option<&str>) -> bool {
+    lang.is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
 }
 
 fn blocks_text(blocks: &[Block]) -> String {

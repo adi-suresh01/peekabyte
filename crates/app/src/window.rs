@@ -15,6 +15,7 @@ use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use wisp_core::doc::Document;
+use wisp_core::drawing::Drawing;
 use wisp_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
 use wisp_core::highlight::lang_for_path;
 use wisp_core::kind::{FileKind, Target, classify, resolve_link};
@@ -47,7 +48,7 @@ use crate::md_view::MdView;
 use crate::memory::release_soon;
 use crate::pdf_view::{PdfView, Refusal};
 use crate::quickopen_panel::{PanelEvent, QuickOpen};
-use crate::render::{DETAILS_LINK, FILE_LINK, RenderOptions, color, render};
+use crate::render::{DETAILS_LINK, DIAGRAM_LINK, FILE_LINK, RenderOptions, color, render};
 use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button, label};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::support::{self, session_changed};
@@ -74,6 +75,8 @@ pub struct Window {
     /// Exists only while an image is shown, because even a hidden view keeps
     /// the memory of its picture.
     image: RefCell<Option<Retained<ImageView>>>,
+    /// Whether that is a diagram in front of its page.
+    is_enlarged: Cell<bool>,
     /// Exists only while a PDF is shown.
     pdf: RefCell<Option<PdfView>>,
     /// Exists only while raw text is shown.
@@ -184,6 +187,7 @@ impl Window {
             sidebar,
             md,
             image: RefCell::default(),
+            is_enlarged: Cell::default(),
             pdf: RefCell::default(),
             editor: RefCell::default(),
             toast: Toast::default(),
@@ -242,6 +246,12 @@ impl Window {
         window.md.page().on_link(move |link| {
             if let Some(window) = weak.upgrade() {
                 window.follow(link);
+            }
+        });
+        let weak = Rc::downgrade(&window);
+        window.md.diagrams().on_arrival(move || {
+            if let Some(window) = weak.upgrade() {
+                window.reload();
             }
         });
         let weak = Rc::downgrade(&window);
@@ -768,6 +778,10 @@ impl Window {
 
     /// Notes how far the shown tab is scrolled.
     fn remember_place(&self) {
+        // Behind a diagram, the page does not know its place. It was noted before.
+        if self.is_enlarged.get() {
+            return;
+        }
         let mut tabs = self.tabs.borrow_mut();
         if let Some(tab) = self.shown.get().and_then(|id| tabs.get_mut(id)) {
             tab.anchor = self.place();
@@ -931,7 +945,9 @@ impl Window {
             open_details: &self.open_details.borrow(),
             base_dir: path.parent().unwrap_or(Path::new("/")),
             images: self.md.images(),
+            diagrams: self.md.diagrams(),
         };
+        self.md.diagrams().prepare(&doc.diagrams());
         self.drop_editor();
         self.drop_image();
         self.drop_pdf();
@@ -973,6 +989,7 @@ impl Window {
 
     /// Shows the content of the active tab again and stays at the same place.
     fn reload(&self) {
+        self.close_diagram();
         let anchor = self.place();
         let selection = self.editor.borrow().as_ref().map(|e| e.text_view().selectedRange());
         self.swap_content(Self::load);
@@ -996,6 +1013,26 @@ impl Window {
         self.cover_page(&view);
         *self.image.borrow_mut() = Some(view);
         true
+    }
+
+    /// Shows a diagram of the page on its own, in front of the page.
+    fn enlarge(&self, drawing: Rc<Drawing>) {
+        self.remember_place();
+        self.drop_image();
+        let view = ImageView::new(self.ns.mtm(), self.md.view().frame());
+        view.show_drawing(drawing);
+        self.cover_page(&view);
+        self.ns.makeFirstResponder(Some(&view));
+        self.is_enlarged.set(true);
+        *self.image.borrow_mut() = Some(view);
+    }
+
+    /// Puts a diagram away that is in front of its page.
+    pub fn close_diagram(&self) {
+        if self.is_enlarged.get() {
+            self.drop_image();
+            self.focus_content();
+        }
     }
 
     /// Fills the tab with a PDF, or says why that is not possible.
@@ -1065,6 +1102,7 @@ impl Window {
     }
 
     fn drop_image(&self) {
+        self.is_enlarged.set(false);
         if let Some(view) = self.image.borrow_mut().take() {
             view.clear();
             view.removeFromSuperview();
@@ -1090,6 +1128,7 @@ impl Window {
 
     /// Shows everything in the colors of the theme in use.
     pub fn restyle(&self) {
+        self.close_diagram();
         self.set_colors();
         self.sidebar.restyle();
         self.md.restyle();
@@ -1188,6 +1227,9 @@ impl Window {
             self.md.set_scroll_y(y);
             self.look_again();
             return;
+        }
+        if let Some(text) = link.strip_prefix(DIAGRAM_LINK) {
+            return self.md.diagrams().get(text).into_iter().for_each(|d| self.enlarge(d));
         }
         if let Some((lines, path)) = link.strip_prefix(FILE_LINK).and_then(|l| l.split_once(':')) {
             let lines = refs::lines(&format!(":{lines}")).filter(|_| lines != "0-0");
@@ -1329,6 +1371,15 @@ impl Window {
         self.ns.performClose(None);
     }
 
+    /// Whether the image or the page on show was drawn at least once.
+    #[cfg(feature = "drive")]
+    pub fn has_drawn(&self) -> bool {
+        match self.shown_image() {
+            Some(image) => image.images().has_drawn(),
+            None => self.editor.borrow().is_some() || self.md.text().trim().is_empty() || self.md.layout().has_drawn().get(),
+        }
+    }
+
     #[cfg(feature = "drive")]
     pub fn draw_now(&self) {
         self.ns.displayIfNeeded();
@@ -1381,6 +1432,7 @@ impl Window {
             "pdf": self.pdf.borrow().as_ref().map(|p| p.state()),
             "memory_label": Some(self.memory.stringValue().to_string()).filter(|t| !t.is_empty()),
             "is_memory_label_cut": self.memory.intrinsicContentSize().width > self.memory.frame().size.width,
+            "diagrams": self.md.diagrams().state(),
             "references": self.md.references(self.folder().as_deref()),
             "marked_text": self.marked_text(),
             "find": self.finding_state(),

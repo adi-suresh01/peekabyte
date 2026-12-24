@@ -1,6 +1,7 @@
 //! Everything in Wisp that is not user interface.
 
 pub mod doc;
+pub mod drawing;
 pub mod files;
 pub mod find;
 mod frontmatter;

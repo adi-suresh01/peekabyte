@@ -2,6 +2,7 @@
 
 mod alert;
 mod decode;
+mod diagrams;
 mod download;
 mod editor;
 #[cfg(feature = "drive")]
@@ -205,6 +206,7 @@ define_class!(
         #[unsafe(method(putFindAway:))]
         fn put_find_away(&self, _: Option<&AnyObject>) {
             self.with_front(|w| {
+                w.close_diagram();
                 w.close_find();
                 w.unmark();
             });

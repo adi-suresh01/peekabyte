@@ -55,6 +55,7 @@ impl Window {
     /// Opens the bar, or gives it the keyboard if it is open.
     pub fn find(&self, replace: bool) {
         self.finding.lines.set(None);
+        self.close_diagram();
         let replaces = replace && self.editor.borrow().as_ref().is_some_and(|e| e.text_view().isEditable());
         let open = self.finding.bar.borrow().clone();
         // What is selected is likely what to look for.

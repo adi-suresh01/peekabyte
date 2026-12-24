@@ -18,6 +18,9 @@ pub struct Marks {
     pieces: RefCell<Vec<(u32, u32)>>,
     /// The one that stands out.
     current: Cell<usize>,
+    /// Whether any of the text was drawn since it was set.
+    #[cfg(feature = "drive")]
+    has_drawn: Cell<bool>,
 }
 
 define_class!(
@@ -50,6 +53,8 @@ define_class!(
         fn draw_background(&self, glyphs: NSRange, origin: NSPoint) {
             let () = unsafe { msg_send![super(self), drawBackgroundForGlyphRange: glyphs, atPoint: origin] };
             self.draw_marks(glyphs, origin);
+            #[cfg(feature = "drive")]
+            self.ivars().has_drawn.set(true);
         }
     }
 );
@@ -65,6 +70,11 @@ impl TextLayout {
     pub fn set_marks(&self, pieces: Vec<(u32, u32)>, current: usize) {
         *self.ivars().pieces.borrow_mut() = pieces;
         self.ivars().current.set(current);
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn has_drawn(&self) -> &Cell<bool> {
+        &self.ivars().has_drawn
     }
 
     pub fn set_current(&self, current: usize) {

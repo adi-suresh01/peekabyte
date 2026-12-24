@@ -9,6 +9,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
+impl Rgba {
+    pub const fn solid(red: u8, green: u8, blue: u8) -> Self {
+        Self(red, green, blue, 255)
+    }
+
+    /// As it is written on the web, such as `#1f1f1fff`.
+    pub fn for_web(self) -> String {
+        let Self(r, g, b, a) = self;
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
 const fn rgb(hex: u32) -> Rgba {
     Rgba((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
 }
