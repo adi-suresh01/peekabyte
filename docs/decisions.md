@@ -60,7 +60,7 @@ costs. Where nothing is said about VS Code, Wisp does the same.
   return, as before 2001, count as one line.
 - The light theme is VS Code's Light Modern. Dark stays the default.
 
-## PDFs (trial)
+## PDFs
 
 - Pages are drawn by the app itself. Apple's PDFKit is only loaded to read text, when
   something is selected, looked for or followed for the first time, and its document is

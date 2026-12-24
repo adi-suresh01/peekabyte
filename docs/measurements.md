@@ -100,7 +100,7 @@ All 13,974 markdown files on the author's Desktop were parsed and laid out witho
 a crash. The slowest, a table with 10,000 cells, took 2 seconds, and every other
 file less than 0.3.
 
-## Trial: PDFs in the app
+## PDFs
 
 Footprint in MB, window of 1200x800 with the sidebar on the built-in Retina screen,
 read 4 seconds after the last action. An empty window takes 19 to 21.

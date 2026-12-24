@@ -197,10 +197,15 @@ mod tests {
     fn five_megabytes_take_no_noticeable_time() {
         let text = "The quick brown fox jumps over the lazy dog, again and again.\n".repeat(80_000);
         for query in ["zebra", "e", "again and against", "é"] {
-            let started = Instant::now();
-            let _ = Finder::new(query).unwrap().all(&text, 20_000);
+            let find = |_| {
+                let started = Instant::now();
+                let _ = Finder::new(query).unwrap().all(&text, 20_000);
+                started.elapsed()
+            };
+            // The fastest of three, because a busy computer slows down any of them.
+            let took = (0..3).map(find).min().unwrap();
             // Generous, because tests are not built to be fast.
-            assert!(started.elapsed() < Duration::from_millis(600), "{query}: {:?}", started.elapsed());
+            assert!(took < Duration::from_millis(600), "{query}: {took:?}");
         }
     }
 }
