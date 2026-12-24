@@ -198,3 +198,20 @@ diagrams. It never crashed on 3,000 broken ones. One with 1,500 boxes takes too 
 is shown as text.
 
 The app grows from 2.1 to 2.2 MB, and the helper adds 2.0.
+
+## Formulas (trial)
+
+Footprint in MB, 1200x800 with the sidebar on the built-in Retina screen, one app at a
+time.
+
+| 540 formulas on a page | Open | After scrolling through | Tab closed |
+|---|---|---|---|
+| Shown as text, the version before | 36.2 | 31.3 | 36.0 |
+| Drawn as outlines, through strips | 39.0 | 59.7 | 42.2 |
+| Drawn as text in a font | 36.2 | 36.3 | 35.4 |
+
+A real document with 174 formulas takes 35.5 MB and took 34.9 before. It opens in 27 ms.
+The helper takes 5 ms for 10 formulas and 52 ms for 536. Every one of 534 formulas from
+the author's Desktop is drawn.
+
+The app grows from 2.2 to 2.9 MB because of the font, and the helper from 2.0 to 3.9.

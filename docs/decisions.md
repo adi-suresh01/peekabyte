@@ -92,6 +92,19 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 - Copying a page copies the text of a diagram. Find on a page does not look into them.
 - Icons, links and animations in diagrams are left out.
 
+## Formulas (trial)
+
+- `mathra` lays them out, in the same helper as diagrams. It has the font STIX Two Math
+  inside, and so does the app, in `crates/app/fonts` with its license.
+- They are drawn as text in that font, with bars for fractions and roots. Drawn as
+  outlines, macOS keeps a picture of each one.
+- A dollar sign is often money. What is between two of them is a formula if it has TeX in
+  it, such as `\theta`, `x^2` or `x_1`, or only signs, numbers and names of one or two
+  letters. `$PATH$` and `$5-$10` stay as they are.
+- A formula with a mistake or an unknown command stays as it was written.
+- Copying gives the TeX. Find on a page does not look into formulas.
+- A long formula shrinks to the width of the page. It is not broken into lines.
+
 ## Memory in the title bar
 
 - It is the figure that Activity Monitor shows. The first one comes after 5 seconds,

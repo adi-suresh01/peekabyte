@@ -3,7 +3,6 @@
 //! It is a program of its own that runs for a few milliseconds. The app never
 //! pays for its memory, and a diagram that makes it fail or hang does no harm.
 
-use std::collections::HashSet;
 use std::io::{Read, Write};
 
 use mermaid_svg::Theme;
@@ -25,21 +24,16 @@ fn main() {
     let Ok(request) = serde_json::from_slice::<Request>(&input) else { return };
     let text = if request.is_light { LIGHT_MODERN.text } else { DARK_MODERN.text }.for_web();
     let theme = theme(request.is_light);
-    // Letters that the app has already.
-    let mut sent = HashSet::new();
     let mut out = std::io::stdout().lock();
     for source in &request.sources {
         // macOS ends the program when the time is up, whatever it is doing.
         unsafe { libc::alarm(PATIENCE) };
         #[cfg(feature = "drive")]
         misbehave(source.text());
-        let mut drawing = match source {
+        let drawing = match source {
             Source::Diagram(source) => diagram(source, &theme),
             Source::Formula(source) => formula(source, &text),
         };
-        if let Some(drawing) = &mut drawing {
-            drawing.glyphs.retain(|(id, _)| sent.insert(*id));
-        }
         // Each on its own line, so that those before a failure are not lost.
         let is_written = serde_json::to_writer(&mut out, &drawing).is_ok() && out.write_all(b"\n").is_ok() && out.flush().is_ok();
         if !is_written {

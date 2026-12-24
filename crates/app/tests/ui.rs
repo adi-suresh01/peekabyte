@@ -1856,7 +1856,7 @@ fn formulas_are_drawn_in_their_line_and_on_their_own() {
     let folder = Folder::new(&[("a.md", text), ("b.md", "text")]);
     let s = folder.drive("open a.md\nwait-diagrams");
     // Two of the four are the same.
-    assert_eq!((s["formulas"][0].as_u64(), count(&s, "image_edges")), (Some(3), 4));
+    assert_eq!((s["formulas"].as_u64(), count(&s, "image_edges")), (Some(3), 4));
     let shown = s["text"].as_str().unwrap();
     assert!(!shown.contains("theta") && !shown.contains("frac") && shown.contains("for $5, or $PATH."), "{shown}");
     // Copied as it was written, and so is the raw text.
@@ -1864,7 +1864,7 @@ fn formulas_are_drawn_in_their_line_and_on_their_own() {
     assert!(copied.contains("Set $\\theta \\in \\mathbb{R}^d$ for $5") && copied.contains("$$\nx = \\frac{a}{b}\n$$"), "{copied}");
     assert_eq!(folder.drive("open a.md\ntoggle")["text"].as_str().unwrap(), text);
     // Nothing of it stays behind.
-    assert_eq!(folder.drive("open a.md\nwait-diagrams\nopen b.md")["formulas"], serde_json::json!([0, 0]));
+    assert_eq!(folder.drive("open a.md\nwait-diagrams\nopen b.md")["formulas"], 0);
 }
 
 #[test]
@@ -1893,7 +1893,7 @@ fn a_formula_does_not_disturb_its_line() {
 fn a_formula_that_makes_no_sense_stays_as_it_is_written() {
     let text = "One $\\frac{a}{$ and $\\nosuchthing{x}$, but $x^2$.\n\n```math\nx^2 %% crash\n```\n\nand $y^2$\n";
     let s = drive(&[("a.md", text)], "open a.md\nwait-diagrams");
-    assert_eq!((s["formulas"][0].as_u64(), count(&s, "image_edges")), (Some(2), 2), "{}", s["text"]);
+    assert_eq!((s["formulas"].as_u64(), count(&s, "image_edges")), (Some(2), 2), "{}", s["text"]);
     let shown = s["text"].as_str().unwrap();
     assert!(shown.contains("$\\frac{a}{$") && shown.contains("$\\nosuchthing{x}$") && shown.contains("%% crash"), "{shown}");
 }
