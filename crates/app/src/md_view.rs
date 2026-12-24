@@ -72,7 +72,9 @@ impl MdView {
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setHasVerticalScroller(true);
-        scroll.setAutohidesScrollers(true);
+        // One that comes and goes changes the width of the page, and then all of
+        // it has to be laid out a second time.
+        scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(true);
         scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
         scroll.setDocumentView(Some(&page));

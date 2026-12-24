@@ -798,3 +798,13 @@ fn a_file_without_permission_says_so() {
     let s = folder.drive("open a.md");
     assert_eq!((names(&s).len(), s["notice"].as_str()), (0, Some("No permission to read a.md")));
 }
+
+#[test]
+fn a_huge_table_is_complete_and_its_end_can_be_reached() {
+    let row = format!("|{}\n", " some cell text |".repeat(9));
+    let page = format!("{row}|{}\n{}\n# End\n\nlast words\n", "---|".repeat(9), row.repeat(1200));
+    let end = page.find("# End").unwrap();
+    let s = drive(&[("a.md", &page)], &format!("open a.md\nscroll-to {end}"));
+    assert!(s["height"].as_f64().unwrap() > 1200.0 * 30.0, "{}", s["height"]);
+    assert!(s["scroll"].as_f64().unwrap() > 1200.0 * 25.0, "{}", s["scroll"]);
+}

@@ -330,7 +330,8 @@ impl Editor {
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setHasVerticalScroller(true);
         scroll.setHasHorizontalScroller(!view.ivars().setup.wraps);
-        scroll.setAutohidesScrollers(true);
+        // One that comes and goes would change where lines wrap.
+        scroll.setAutohidesScrollers(!view.ivars().setup.wraps);
         scroll.setBackgroundColor(&color(DARK_MODERN.content_bg));
         scroll.setDocumentView(Some(&view));
         if text.len() <= MAX_LAID_OUT {
