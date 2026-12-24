@@ -7,10 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
-use mdview_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style};
-use mdview_core::highlight::{TokenKind, highlight};
-use mdview_core::kind::resolve_image;
-use mdview_core::theme::{DARK_MODERN, Rgba};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, Message};
@@ -24,6 +20,10 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString,
 };
+use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, ImageRef, ListItem, Span, Style};
+use wisp_core::highlight::{TokenKind, highlight};
+use wisp_core::kind::resolve_image;
+use wisp_core::theme::{DARK_MODERN, Rgba};
 
 use crate::images::{Images, attachment};
 use crate::text_box::{BoxLook, TextBox};
@@ -44,9 +44,9 @@ const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
 /// Starts the line of a list item, before the tab, marker and second tab.
 pub const MARKER_START: &str = "\u{200b}\t";
 /// Attribute on the line break that ends a table cell with another to its right.
-pub const CELL_END: &str = "MdviewCellEnd";
+pub const CELL_END: &str = "WispCellEnd";
 /// Links that open and close a section start with this.
-pub const DETAILS_LINK: &str = "mdview-details:";
+pub const DETAILS_LINK: &str = "wisp-details:";
 
 pub struct RenderOptions<'a> {
     pub zoom: f64,
@@ -782,7 +782,7 @@ fn ns_weight(weight: Weight) -> NSFontWeight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mdview_core::markdown::parse;
+    use wisp_core::markdown::parse;
 
     #[test]
     fn overhang_follows_the_first_and_last_nested_box() {

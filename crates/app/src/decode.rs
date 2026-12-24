@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use mdview_core::svg;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, Message};
 use objc2_app_kit::{NSFont, NSGraphicsContext, NSImage};
 use objc2_core_foundation::{CFData, CFRetained, CFString, CFURL};
 use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB};
+use wisp_core::svg;
 #[expect(deprecated)] // The replacements only take font files on disk.
 use objc2_core_text::CTFontManagerRegisterGraphicsFont;
 use objc2_core_text::{CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData};

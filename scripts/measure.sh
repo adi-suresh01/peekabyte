@@ -22,8 +22,8 @@ settle=10
 limit_one=60
 limit_growth=10
 
-cargo build --quiet --release -p mdview --features drive
-app=$PWD/target/release/mdview
+cargo build --quiet --release -p wisp --features drive
+app=$PWD/target/release/wisp
 tmp=$(mktemp -d)
 trap 'kill $(cat "$tmp"/*.pid 2>/dev/null) 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
@@ -34,7 +34,7 @@ start() {
   # is put on the main screen, because a sharper screen takes more memory.
   mkdir "$tmp/$1.support"
   echo '{"windows": [{"frame": [100, 100, 1200, 800]}]}' > "$tmp/$1.support/session.json"
-  MDVIEW_SUPPORT_DIR="$tmp/$1.support" MDVIEW_DRIVE="$tmp/$1.drive" "$app" 2> "$tmp/$1.err" &
+  WISP_SUPPORT_DIR="$tmp/$1.support" WISP_DRIVE="$tmp/$1.drive" "$app" 2> "$tmp/$1.err" &
   echo $! > "$tmp/$1.pid"
 }
 

@@ -6,8 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatch2::{DispatchQueue, MainThreadBound};
-use mdview_core::quickopen::{list_files, rank};
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -16,6 +14,8 @@ use objc2_app_kit::{
     NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, ns_string};
+use wisp_core::quickopen::{list_files, rank};
+use wisp_core::theme::DARK_MODERN;
 
 use crate::render::color;
 use crate::tabbar::draw_text;
@@ -46,7 +46,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewQuickOpen"]
+    #[name = "WispQuickOpen"]
     #[ivars = State]
     pub struct QuickOpen;
 

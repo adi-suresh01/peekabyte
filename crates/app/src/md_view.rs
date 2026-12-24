@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
@@ -11,6 +10,7 @@ use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSCursor, NSCursorAttributeName, NSScrollView, NSTextContainer, NSTextStorage, NSView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize};
+use wisp_core::theme::DARK_MODERN;
 
 use crate::images::Images;
 use crate::page::{PageLayout, PageView, scroll_to_char, top_char};

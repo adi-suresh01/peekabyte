@@ -1,4 +1,4 @@
-//! Mdview: a lightweight markdown viewer for macOS.
+//! Wisp: a lightweight markdown viewer for macOS.
 
 mod alert;
 mod decode;
@@ -32,8 +32,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use dispatch2::{DispatchQueue, MainThreadBound};
-use mdview_core::kind::window_for;
-use mdview_core::session::{Session, WindowState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -41,6 +39,8 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
+use wisp_core::kind::window_for;
+use wisp_core::session::{Session, WindowState};
 
 use window::Window;
 
@@ -61,7 +61,7 @@ pub struct AppState {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewAppDelegate"]
+    #[name = "WispAppDelegate"]
     #[ivars = AppState]
     pub struct AppDelegate;
 

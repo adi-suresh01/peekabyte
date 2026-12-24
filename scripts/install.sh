@@ -1,32 +1,32 @@
 #!/bin/bash
-# Builds Mdview and installs it for the current user:
-#   ~/Applications/Mdview.app
+# Builds Wisp and installs it for the current user:
+#   ~/Applications/Wisp.app
 #   ~/.local/bin/md            opens files and folders in the app
 # Run it again to update. Replaces only what it installed itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-app=$HOME/Applications/Mdview.app
+app=$HOME/Applications/Wisp.app
 command=$HOME/.local/bin/md
-mark="# Installed by Mdview."
+mark="# Installed by Wisp."
 
-if [ -e "$app" ] && [ "$(defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)" != local.mdview ]; then
+if [ -e "$app" ] && [ "$(defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)" != local.wisp ]; then
   echo "$app is a different app. Move it away first."; exit 1
 fi
 if [ -e "$command" ] && ! grep -qF "$mark" "$command"; then
   echo "$command is a different command. Move it away first."; exit 1
 fi
 
-cargo build --release -p mdview
+cargo build --release -p wisp
 
 # Put together elsewhere, so a failure leaves the installed app as it was.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-new=$tmp/Mdview.app
+new=$tmp/Wisp.app
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
 cp crates/app/Info.plist "$new/Contents/Info.plist"
 cp crates/app/icon.icns "$new/Contents/Resources/icon.icns"
-cp target/release/mdview "$new/Contents/MacOS/mdview"
+cp target/release/wisp "$new/Contents/MacOS/wisp"
 codesign --force --sign - "$new"
 
 mkdir -p "$(dirname "$app")" "$(dirname "$command")"
@@ -34,8 +34,8 @@ mkdir -p "$(dirname "$app")" "$(dirname "$command")"
 mv "$new" "$app"
 cat > "$command" <<'MD'
 #!/bin/sh
-# Installed by Mdview.
-exec open -a "$HOME/Applications/Mdview.app" "$@"
+# Installed by Wisp.
+exec open -a "$HOME/Applications/Wisp.app" "$@"
 MD
 chmod +x "$command"
 

@@ -136,7 +136,7 @@ mod tests {
     impl Dir {
         fn new() -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
-            let name = format!("mdview-tree-{}-{}", std::process::id(), NEXT.fetch_add(1, Atomic::Relaxed));
+            let name = format!("wisp-tree-{}-{}", std::process::id(), NEXT.fetch_add(1, Atomic::Relaxed));
             let dir = std::env::temp_dir().join(name);
             for folder in ["b", "A", ".git"] {
                 fs::create_dir_all(dir.join(folder)).unwrap();

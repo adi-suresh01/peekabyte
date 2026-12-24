@@ -1,4 +1,4 @@
-//! Test driver: runs commands from the file named by `MDVIEW_DRIVE`, one per
+//! Test driver: runs commands from the file named by `WISP_DRIVE`, one per
 //! line, on the main thread. Only built with the `drive` feature.
 
 use std::cell::RefCell;
@@ -28,8 +28,8 @@ pub struct Driver {
 }
 
 pub fn start(app: &AppDelegate) {
-    let Some(script) = std::env::var_os("MDVIEW_DRIVE") else { return };
-    let script = std::fs::read_to_string(&script).expect("MDVIEW_DRIVE names a readable file");
+    let Some(script) = std::env::var_os("WISP_DRIVE") else { return };
+    let script = std::fs::read_to_string(&script).expect("WISP_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
     *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None });
     ANSWERS.set(Some(VecDeque::new()));

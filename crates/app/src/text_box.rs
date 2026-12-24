@@ -3,7 +3,6 @@
 //! macOS lays the box out. Drawing is done here because the built-in drawing
 //! also fills the margin and cannot round corners.
 
-use mdview_core::theme::Rgba;
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_app_kit::{
@@ -11,6 +10,7 @@ use objc2_app_kit::{
     NSTextBlockValueType, NSView,
 };
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSRectEdge, NSSize};
+use wisp_core::theme::Rgba;
 
 use crate::render::color;
 
@@ -28,7 +28,7 @@ pub struct BoxLook {
 
 define_class!(
     #[unsafe(super(NSTextBlock))]
-    #[name = "MdviewTextBox"]
+    #[name = "WispTextBox"]
     #[ivars = BoxLook]
     pub struct TextBox;
 

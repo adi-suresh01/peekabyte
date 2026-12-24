@@ -7,19 +7,19 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use mdview_core::doc::Document;
-use mdview_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
-use mdview_core::highlight::lang_for_path;
-use mdview_core::kind::{FileKind, Target, classify, resolve_link};
-use mdview_core::markdown;
-use mdview_core::recovery::Recovered;
-use mdview_core::session::{TabState, WindowState};
-use mdview_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
-use mdview_core::text::TextBuffer;
-use mdview_core::theme::DARK_MODERN;
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
+use wisp_core::doc::Document;
+use wisp_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
+use wisp_core::highlight::lang_for_path;
+use wisp_core::kind::{FileKind, Target, classify, resolve_link};
+use wisp_core::markdown;
+use wisp_core::recovery::Recovered;
+use wisp_core::session::{TabState, WindowState};
+use wisp_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
+use wisp_core::text::TextBuffer;
+use wisp_core::theme::DARK_MODERN;
 #[cfg(feature = "drive")]
 use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
@@ -100,7 +100,7 @@ impl Window {
         };
         // Rust owns the window, so closing it must not release it a second time.
         unsafe { ns.setReleasedWhenClosed(false) };
-        ns.setTitle(&NSString::from_str("Mdview"));
+        ns.setTitle(&NSString::from_str("Wisp"));
         // The app brings its windows back itself.
         ns.setRestorable(false);
         // Left alone, macOS may draw with 16 bits per color channel, which
@@ -498,7 +498,7 @@ impl Window {
             }
             Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
             Ok(FileKind::External) => return self.open_outside(&file_url(&real_path(path))),
-            Ok(FileKind::Blocked) => return self.notify("Mdview can't show this file", Some(path)),
+            Ok(FileKind::Blocked) => return self.notify("Wisp can't show this file", Some(path)),
             Ok(FileKind::Markdown | FileKind::Image | FileKind::Text) => {}
         }
         self.toast.hide();
@@ -811,7 +811,7 @@ impl Window {
             Ok(FileKind::Image) if self.show_image(&path) => return,
             Ok(kind @ (FileKind::Markdown | FileKind::Text)) => kind,
             Ok(_) if is_open => FileKind::Text,
-            Ok(_) => return self.show_markdown(&path, &Document::message("Mdview can't show this file.")),
+            Ok(_) => return self.show_markdown(&path, &Document::message("Wisp can't show this file.")),
             Err(_) => return self.show_markdown(&path, &Document::message("This file can't be read.")),
         };
         let is_raw = kind == FileKind::Text || mode == Mode::Raw;

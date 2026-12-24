@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use block2::RcBlock;
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSFont, NSLineBreakMode, NSTextField, NSTitlePosition, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string};
+use wisp_core::theme::DARK_MODERN;
 
 use crate::render::color;
 

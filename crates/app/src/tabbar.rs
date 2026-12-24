@@ -2,8 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 
-use mdview_core::tabs::TabId;
-use mdview_core::theme::{DARK_MODERN, Rgba};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -12,6 +10,8 @@ use objc2_app_kit::{
     NSRectClip, NSRectFill, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use wisp_core::tabs::TabId;
+use wisp_core::theme::{DARK_MODERN, Rgba};
 
 use crate::render::color;
 
@@ -58,7 +58,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewTabBar"]
+    #[name = "WispTabBar"]
     #[ivars = State]
     pub struct TabBar;
 

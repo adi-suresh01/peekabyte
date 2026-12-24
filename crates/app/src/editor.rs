@@ -4,10 +4,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use block2::RcBlock;
-use mdview_core::files::Eol;
-use mdview_core::highlight::{TokenKind, highlight};
-use mdview_core::text::{Edit, byte_offset, indent_unit, utf16_len};
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -20,6 +16,10 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSAttributedString, NSAttributedStringKey, NSDictionary, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer,
 };
+use wisp_core::files::Eol;
+use wisp_core::highlight::{TokenKind, highlight};
+use wisp_core::text::{Edit, byte_offset, indent_unit, utf16_len};
+use wisp_core::theme::DARK_MODERN;
 
 use crate::page::{scroll_to_char, top_char};
 use crate::render::{color, token_color};
@@ -72,7 +72,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSTextView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewEditor"]
+    #[name = "WispEditor"]
     #[ivars = State]
     pub struct EditorView;
 

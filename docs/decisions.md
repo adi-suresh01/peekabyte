@@ -1,7 +1,7 @@
 # Decisions and known gaps
 
 Choices made while building version 1 that the design left open, and what each
-costs. Where nothing is said about VS Code, Mdview does the same.
+costs. Where nothing is said about VS Code, Wisp does the same.
 
 ## Different from VS Code
 

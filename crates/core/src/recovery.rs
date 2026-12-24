@@ -65,7 +65,7 @@ mod tests {
     const BASE: FileStamp = FileStamp { len: 3, hash: u64::MAX };
 
     fn store(name: &str) -> RecoveryStore {
-        let dir = std::env::temp_dir().join(format!("mdview-recovery-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wisp-recovery-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         RecoveryStore::new(dir)
     }

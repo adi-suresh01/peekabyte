@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>local.mdview</string>
+	<string>local.wisp</string>
 	<key>CFBundleName</key>
-	<string>Mdview</string>
+	<string>Wisp</string>
 	<key>CFBundleExecutable</key>
-	<string>mdview</string>
+	<string>wisp</string>
 	<key>CFBundleIconFile</key>
 	<string>icon</string>
 	<key>CFBundlePackageType</key>

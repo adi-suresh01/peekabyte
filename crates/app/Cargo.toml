@@ -1,5 +1,5 @@
 [package]
-name = "mdview"
+name = "wisp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ rust-version.workspace = true
 drive = []
 
 [dependencies]
-mdview-core = { path = "../core" }
+wisp-core = { path = "../core" }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"

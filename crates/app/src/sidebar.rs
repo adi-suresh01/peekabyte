@@ -4,9 +4,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use mdview_core::kind::{FileKind, classify};
-use mdview_core::theme::DARK_MODERN;
-use mdview_core::tree::{Entry, new_name_error, read_dir, rename};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -18,6 +15,9 @@ use objc2_app_kit::{
     NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
+use wisp_core::kind::{FileKind, classify};
+use wisp_core::theme::DARK_MODERN;
+use wisp_core::tree::{Entry, new_name_error, read_dir, rename};
 
 use crate::decode::file_url;
 use crate::files::trash;
@@ -60,7 +60,7 @@ enum NodeKind {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "MdviewNode"]
+    #[name = "WispNode"]
     #[ivars = NodeState]
     pub struct Node;
 );
@@ -123,7 +123,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewSidebar"]
+    #[name = "WispSidebar"]
     #[ivars = State]
     pub struct Sidebar;
 
@@ -733,7 +733,7 @@ impl Sidebar {
 define_class!(
     #[unsafe(super(NSOutlineView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewTree"]
+    #[name = "WispTree"]
     pub struct Tree;
 
     impl Tree {
@@ -754,7 +754,7 @@ define_class!(
     /// Draws the chosen row in the theme's colors.
     #[unsafe(super(NSTableRowView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewRow"]
+    #[name = "WispRow"]
     struct Row;
 
     impl Row {

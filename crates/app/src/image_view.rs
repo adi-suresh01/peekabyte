@@ -7,8 +7,6 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
-use mdview_core::kind::ImageSource;
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::Bool;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
@@ -17,6 +15,8 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_image_io::CGAnimateImageAtURLWithBlock;
+use wisp_core::kind::ImageSource;
+use wisp_core::theme::DARK_MODERN;
 
 use crate::decode::{cf_url, file_url};
 use crate::images::{Images, draw_pixels};
@@ -41,7 +41,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewImage"]
+    #[name = "WispImage"]
     #[ivars = State]
     pub struct ImageView;
 

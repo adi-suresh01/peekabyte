@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -12,6 +11,7 @@ use objc2_app_kit::{
     NSTextView,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString};
+use wisp_core::theme::DARK_MODERN;
 
 use crate::render::{CELL_END, MARKER_START, TableFit, color};
 
@@ -26,7 +26,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSTextView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewPage"]
+    #[name = "WispPage"]
     #[ivars = State]
     pub struct PageView;
 
@@ -195,7 +195,7 @@ pub fn is_8_bit(view: &objc2_app_kit::NSView) -> bool {
 
 define_class!(
     #[unsafe(super(NSLayoutManager))]
-    #[name = "MdviewPageLayout"]
+    #[name = "WispPageLayout"]
     pub struct PageLayout;
 
     impl PageLayout {

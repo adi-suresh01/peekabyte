@@ -8,8 +8,6 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime, MainThreadBound};
-use mdview_core::kind::ImageSource;
-use mdview_core::theme::DARK_MODERN;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
@@ -20,6 +18,8 @@ use objc2_app_kit::{
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGContext, CGImage};
 use objc2_foundation::{NSDictionary, NSIntersectsRect, NSPoint, NSRect, NSSize, NSString};
+use wisp_core::kind::ImageSource;
+use wisp_core::theme::DARK_MODERN;
 
 use crate::decode::{Data, Info, MAX_SIDE};
 use crate::download::Downloads;
@@ -68,7 +68,7 @@ impl Images {
         Self(Rc::new(Inner {
             mtm,
             slots: RefCell::default(),
-            queue: DispatchQueue::new("mdview.images", None),
+            queue: DispatchQueue::new("wisp.images", None),
             clock: Cell::default(),
             visit: Cell::default(),
             downloads: RefCell::default(),
@@ -205,7 +205,7 @@ impl Inner {
     fn download(self: &Rc<Self>, url: &str) -> bool {
         // Checks over many files at once must not reach for the network.
         #[cfg(feature = "drive")]
-        if std::env::var_os("MDVIEW_OFFLINE").is_some() {
+        if std::env::var_os("WISP_OFFLINE").is_some() {
             return false;
         }
         let mut downloads = self.downloads.borrow_mut();
@@ -272,7 +272,7 @@ define_class!(
     /// One image in a line of text, no wider than the space it is in.
     #[unsafe(super(NSTextAttachmentCell))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MdviewImageCell"]
+    #[name = "WispImageCell"]
     #[ivars = CellState]
     pub struct ImageCell;
 

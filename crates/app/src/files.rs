@@ -4,8 +4,8 @@ use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use mdview_core::kind::{FileKind, classify};
 use objc2_foundation::{NSFileManager, NSNumber, NSURLIsAliasFileKey};
+use wisp_core::kind::{FileKind, classify};
 
 use crate::decode::file_url;
 use crate::watch::real_path;
@@ -14,7 +14,7 @@ use crate::watch::real_path;
 pub fn trash(path: &Path) -> io::Result<()> {
     // Test runs use a folder of their own instead of the user's Trash.
     #[cfg(feature = "drive")]
-    if let Some(bin) = std::env::var_os("MDVIEW_TRASH") {
+    if let Some(bin) = std::env::var_os("WISP_TRASH") {
         return std::fs::rename(path, Path::new(&bin).join(path.file_name().unwrap_or_default()));
     }
     NSFileManager::defaultManager()
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn only_a_real_document_opens_in_another_app() {
-        let dir = std::env::temp_dir().join(format!("mdview-kind-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wisp-kind-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let place = |name: &str| dir.join(name);
         std::fs::write(place("real.pdf"), "%PDF").unwrap();
