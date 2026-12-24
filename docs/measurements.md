@@ -171,3 +171,30 @@ after opening. One app at a time, the version before and the one with both.
 7,251 markdown files on the author's Desktop name 61,126 files. Looking them up took 30 to
 55 ms for half of the documents and 1.4 seconds in the largest folder. 1,502 names were
 found to be missing. A separate search for each of them found none.
+
+## Diagrams (trial)
+
+A page with 7 real diagrams, up to 128 shapes each. Footprint in MB, 1200x800 with the
+sidebar on the built-in Retina screen, one app at a time.
+
+| | Open | After scrolling through |
+|---|---|---|
+| Shown as text, the version before | 35.9 | 31.4 |
+| As pictures, drawn from SVG files | 43.0 | 36.3 |
+| Shapes, drawn directly on the page | 35.2 | 40.2 |
+| Shapes, drawn through strips | 34.1 | 35.8 |
+
+With strips: 36.9 with one of them shown large, and 34.2 once the tab is closed. A page
+without color takes less than one with, because macOS picks a smaller buffer for it. That
+is the difference to the first line. `typical.md`, which has no diagrams, takes 35.6 MB
+and took 35.7 before.
+
+The page opens in 7 ms. The helper takes 5 ms and 2.9 MB for all seven. The first time
+after an installation macOS checks it, which takes a tenth of a second. Drawing the
+largest diagram takes up to 7.6 ms.
+
+The helper drew 421 of 424 sample diagrams of every type, and the other three are not
+diagrams. It never crashed on 3,000 broken ones. One with 1,500 boxes takes too long and
+is shown as text.
+
+The app grows from 2.1 to 2.2 MB, and the helper adds 2.0.

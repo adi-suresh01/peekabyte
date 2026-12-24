@@ -6,6 +6,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
@@ -18,14 +19,22 @@ use objc2_app_kit::{
     NSAttributedStringNSStringDrawing, NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
     NSTextAttachment, NSTextAttachmentCell, NSTextContainer, NSView,
 };
-use objc2_core_graphics::{CGContext, CGLineCap, CGLineJoin, CGPathDrawingMode};
-use objc2_foundation::{NSAttributedString, NSDictionary, NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGLineCap,
+    CGLineJoin, CGPathDrawingMode, kCGColorSpaceSRGB,
+};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSIntersectionRect, NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString};
 use wisp_core::drawing::{Anchor, Color, Drawing, Label, Look, Request, Shape, Step};
 use wisp_core::theme::is_light;
+
+use crate::images::draw_pixels;
 
 /// How long a page may wait for its diagrams. After that it is shown without
 /// them, and they come in later.
 const WAIT: Duration = Duration::from_millis(120);
+/// Height of the strips that diagrams are drawn in, in points.
+const STRIP: f64 = 128.0;
 /// Longer texts are shown as they are.
 const MAX_TEXT: usize = 100_000;
 
@@ -172,6 +181,12 @@ fn ask(request: &Request, drawn: &mut Vec<Option<Drawing>>) -> Option<()> {
     Some(())
 }
 
+#[cfg(feature = "drive")]
+thread_local! {
+    /// The longest that drawing one diagram took.
+    pub static SLOWEST: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 pub struct CellState {
     drawing: Rc<Drawing>,
     zoom: f64,
@@ -205,7 +220,11 @@ define_class!(
 
         #[unsafe(method(drawWithFrame:inView:))]
         fn draw(&self, frame: NSRect, _: Option<&NSView>) {
+            #[cfg(feature = "drive")]
+            let started = std::time::Instant::now();
             draw_in(&self.ivars().drawing, frame);
+            #[cfg(feature = "drive")]
+            SLOWEST.set(SLOWEST.get().max(started.elapsed()));
         }
     }
 );
@@ -218,17 +237,56 @@ impl DiagramCell {
 }
 
 /// Draws into the current view, which has its origin at the top.
+///
+/// Lines go through a strip of pixels that is thrown away at once. Drawn on the
+/// page itself, they would be left to the graphics chip, and macOS keeps several
+/// megabytes for that as long as the window is open.
 pub fn draw_in(drawing: &Drawing, frame: NSRect) {
-    let Some(context) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
-    let context = Some(&*context);
+    let Some(page) = NSGraphicsContext::currentContext().map(|c| c.CGContext()) else { return };
+    let needed = NSIntersectionRect(CGContext::clip_bounding_box(Some(&page)), frame);
+    let dots = CGContext::convert_size_to_device_space(Some(&page), NSSize::new(1.0, 1.0)).width.abs().max(0.1);
+    if needed.size.width <= 0.0 || needed.size.height <= 0.0 {
+        return;
+    }
+    // On whole pixels, or it would be blurred.
+    let (down, up) = (|v: f64| (v * dots).floor() / dots, |v: f64| (v * dots).ceil() / dots);
+    let (left, right, bottom) = (down(needed.origin.x), up(needed.max().x), up(needed.max().y));
+    let mut top = down(needed.origin.y);
+    while top < bottom {
+        let height = STRIP.min(bottom - top);
+        let strip = NSRect::new(NSPoint::new(left, top), NSSize::new(right - left, height));
+        if let Some(image) = strip_of(drawing, frame, strip, dots) {
+            draw_pixels(&image, strip);
+        }
+        top += height;
+    }
+}
+
+/// The part of a drawing that is in `strip`, as pixels.
+fn strip_of(drawing: &Drawing, frame: NSRect, strip: NSRect, dots: f64) -> Option<CFRetained<CGImage>> {
+    let (width, height) = ((strip.size.width * dots).round().max(1.0), (strip.size.height * dots).round().max(1.0));
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+    let context = unsafe { CGBitmapContextCreate(null_mut(), width as usize, height as usize, 8, 0, Some(&space), info) }?;
+    // From the top left, as on the page.
+    CGContext::translate_ctm(Some(&context), 0.0, height);
+    CGContext::scale_ctm(Some(&context), width / strip.size.width, -height / strip.size.height);
+    CGContext::translate_ctm(Some(&context), frame.origin.x - strip.origin.x, frame.origin.y - strip.origin.y);
     let scale = frame.size.width / f64::from(drawing.width);
-    CGContext::save_g_state(context);
-    CGContext::translate_ctm(context, frame.origin.x, frame.origin.y);
-    CGContext::scale_ctm(context, scale, scale);
+    CGContext::scale_ctm(Some(&context), scale, scale);
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&NSGraphicsContext::graphicsContextWithCGContext_flipped(&context, true)));
+    draw_shapes(drawing, &context);
+    NSGraphicsContext::restoreGraphicsState_class();
+    CGBitmapContextCreateImage(Some(&context))
+}
+
+fn draw_shapes(drawing: &Drawing, context: &CGContext) {
+    let context = Some(context);
     let needed = CGContext::clip_bounding_box(context);
     let (top, bottom) = (needed.origin.y as f32, needed.max().y as f32);
     for shape in &drawing.shapes {
-        // A page is drawn in strips, and a long diagram is in many of them.
+        // Only what is in this strip.
         match shape {
             Shape::Outline(steps, look) => {
                 let (first, last) = reach(steps);
@@ -244,7 +302,6 @@ pub fn draw_in(drawing: &Drawing, frame: NSRect) {
             }
         }
     }
-    CGContext::restore_g_state(context);
 }
 
 /// The highest and the lowest point.

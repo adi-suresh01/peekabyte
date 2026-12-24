@@ -452,6 +452,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 let dirty = tabs.iter().any(|t| t["dirty"] == true);
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
+            state["diagram_us"] = (crate::diagrams::SLOWEST.get().as_micros() as u64).into();
             state["color_at"] = serde_json::json!(app.ivars().driver.borrow().as_ref().and_then(|d| d.color_at));
             state["most_mb"] = app.ivars().driver.borrow().as_ref().map(|d| d.most >> 20).into();
             let mut steps = app.ivars().driver.borrow().as_ref().map_or_else(Vec::new, |d| d.steps.clone());

@@ -75,6 +75,23 @@ costs. Where nothing is said about VS Code, Wisp does the same.
   that macOS guards. Other places could make macOS ask for permission or connect to
   another computer.
 
+## Diagrams (trial)
+
+- Mermaid is laid out by the `mermaid-svg` library in a program of its own,
+  `wisp-diagram`, which runs for a few milliseconds. Its memory is never the app's, and a
+  diagram that makes it crash or hang is shown as text while the others are drawn. Each
+  gets 2 seconds.
+- A page waits 120 ms for its diagrams. After that it is shown without them, and they
+  come in later.
+- The app keeps lines and labels, not pictures, so diagrams stay sharp at any zoom.
+- They are drawn through strips of pixels that are thrown away at once. Drawn directly,
+  macOS leaves lines to the graphics chip and keeps 4 MB for that.
+- Colors are those of the app. Purple, which many charts have built in, becomes blue,
+  unless the diagram chooses its own colors.
+- Wide diagrams shrink to fit the page. A click shows them in their own size.
+- Copying a page copies the text of a diagram. Find on a page does not look into them.
+- Icons, links and animations in diagrams are left out.
+
 ## Memory in the title bar
 
 - It is the figure that Activity Monitor shows. The first one comes after 5 seconds,

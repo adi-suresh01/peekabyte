@@ -59,6 +59,9 @@ Files that a document names in code, such as `src/main.rs:42`, can be clicked an
 open at that line. Those that are not there are crossed out in red, so you see
 where a document is out of date.
 
+Mermaid diagrams are drawn right on the page. Click one to see it large, then zoom
+and drag. Escape goes back.
+
 The number at the top right is the memory that the app takes right now. View >
 Memory in Title Bar hides it.
 
@@ -94,7 +97,7 @@ views. The `drive` feature adds a test driver and is not in the installed app.
 
 ## Limits
 
-- Mermaid diagrams and math show as code.
+- Math shows as code.
 - A table with thousands of rows takes a second or two to open.
 
 [Decisions and known gaps](docs/decisions.md) has the complete list.
