@@ -215,3 +215,34 @@ The helper takes 5 ms for 10 formulas and 52 ms for 536. Every one of 534 formul
 the author's Desktop is drawn.
 
 The app grows from 2.2 to 2.9 MB because of the font, and the helper from 2.0 to 3.9.
+
+## While scrolling
+
+All figures above were read when nothing moved. While something did, macOS took far more,
+which nobody had looked at before. A document of 148 KB with 40 SVG diagrams, 1192x843 at
+zoom 1.2 on the built-in Retina screen, read every 10 ms, in MB:
+
+| | Before | After |
+|---|---|---|
+| Open | 39 to 43 | 33 |
+| While scrolling, half of the time | 150 to 171 | 40 |
+| While scrolling, at most | 187 to 230 | 70 to 84 |
+| The same, five times as fast, at most | | 115 |
+| Afterwards | 45 to 58 | 28 to 38 |
+| First 5 seconds after launch, at most | 165 | 51 |
+| Raw text, moving through it, at most | 161 | 48 |
+
+| Where it went | MB |
+|---|---|
+| The graphics chip, for drawing text and lines | 99 |
+| Diagrams as pixels, and a second copy that `NSImage` keeps of each | up to 48, and 17 each |
+
+What is left while scrolling is mostly the picture of the window, 15 MB, which macOS has
+three times in the meantime. Eight passes through the document in a row left nothing
+behind.
+
+A scroll step takes 3.3 ms of processor time, and took 0.8. The slowest of the diagrams
+takes about 10 ms for a full redraw. All 327 SVG files on the author's Desktop look the
+same as before, and 8 of them are slow enough to be kept as pixels.
+
+After this, one file takes 33.6 MB, ten tabs 33.7, and launch 149 ms.

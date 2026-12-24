@@ -471,13 +471,13 @@ impl AppDelegate {
         support::session_changed();
     }
 
-    /// Keeps the number in the title bar right. The first one is a few seconds
-    /// late, because macOS takes much more while it sets up the graphics of an app.
+    /// Keeps the number in the title bar right. The first one is a little late,
+    /// because the app takes more while it starts.
     fn count_memory_from_now_on(&self) {
         let timer = unsafe {
             NSTimer::initWithFireDate_interval_target_selector_userInfo_repeats(
                 NSTimer::alloc(),
-                &NSDate::dateWithTimeIntervalSinceNow(5.0),
+                &NSDate::dateWithTimeIntervalSinceNow(2.0),
                 2.0,
                 self,
                 sel!(memoryTick:),

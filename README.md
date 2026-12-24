@@ -88,7 +88,7 @@ Every color is in `crates/core/src/theme.rs`. Change it there and run
 
 ```sh
 cargo test --workspace --features peekabyte/drive   # all tests; drives the real app
-scripts/measure.sh one ten churn image           # memory, fails over its limits
+scripts/measure.sh one ten churn image scroll    # memory, fails over its limits
 scripts/measure.sh speed                         # launch and opening times
 ```
 

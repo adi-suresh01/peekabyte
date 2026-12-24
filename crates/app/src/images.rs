@@ -1,11 +1,12 @@
 //! The images of what is on screen. Sizes are known before a page is laid out,
-//! so nothing jumps; pixels are loaded when first drawn and dropped when old.
+//! so nothing jumps; pixels are loaded when first drawn, and dropped when they are
+//! out of sight. Most drawings have none, and are drawn from their lines each time.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
@@ -15,19 +16,26 @@ use objc2_app_kit::{
     NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSStringDrawing, NSTextAttachment,
     NSTextAttachmentCell, NSTextContainer, NSView,
 };
-use objc2_core_foundation::CFRetained;
+
 use objc2_core_graphics::{CGContext, CGImage};
 use objc2_foundation::{NSDictionary, NSIntersectsRect, NSPoint, NSRect, NSSize, NSString};
 use peekabyte_core::kind::ImageSource;
 use peekabyte_core::theme::theme;
 
-use crate::decode::{Data, Info, MAX_SIDE};
+use crate::decode::{Data, Info, MAX_SIDE, Ready};
 use crate::download::Downloads;
+use crate::memory::release_soon;
 use crate::render::color;
 
-/// Decoded images may take this much memory in total. The ones drawn last stay,
-/// and what is on screen always does.
-const MAX_BYTES: usize = 48 << 20;
+/// Images may take this much memory in total while scrolling goes on. The ones
+/// drawn last stay, and what is on screen always does.
+const MAX_BYTES: usize = 24 << 20;
+/// About what the lines of a drawing take.
+const DRAWING: usize = 1 << 20;
+/// After this long without scrolling, only images close to the screen stay.
+const PAUSE: Duration = Duration::from_secs(1);
+/// A drawing that takes longer than this on the page is turned into pixels.
+const SLOW: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 pub struct Images(Rc<Inner>);
@@ -44,6 +52,9 @@ struct Inner {
     downloads: RefCell<Option<Downloads>>,
     on_arrival: OnceCell<Box<dyn Fn()>>,
     arrival_waiting: Cell<bool>,
+    /// Whether a pause in scrolling is being waited for, and where to look then.
+    pause_waiting: Cell<bool>,
+    view: RefCell<Option<objc2::rc::Weak<NSView>>>,
     /// How many times pixels were asked for.
     #[cfg(feature = "drive")]
     loads: Cell<usize>,
@@ -53,7 +64,9 @@ struct Inner {
 struct Slot {
     data: Option<Data>,
     info: Option<Info>,
-    pixels: Option<CFRetained<CGImage>>,
+    ready: Option<Ready>,
+    /// Whether it is a drawing that needs no pixels. `None` until it was tried.
+    is_quick: Option<bool>,
     /// How many pixels wide it was asked to be.
     asked: f64,
     loading: bool,
@@ -74,6 +87,8 @@ impl Images {
             downloads: RefCell::default(),
             on_arrival: OnceCell::new(),
             arrival_waiting: Cell::default(),
+            pause_waiting: Cell::default(),
+            view: RefCell::default(),
             #[cfg(feature = "drive")]
             loads: Cell::default(),
         }))
@@ -115,10 +130,24 @@ impl Images {
         self.0.clock.set(self.0.clock.get() + 1);
         slot.drawn = self.0.clock.get();
         slot.frame = frame;
-        if let Some(pixels) = &slot.pixels {
-            draw_pixels(pixels, frame);
-        }
+        self.0.rest_soon(view);
         let (Some(info), Some(data)) = (slot.info, &slot.data) else { return !slot.failed };
+        // Quick enough to do it right here, so that nothing appears late.
+        if slot.ready.is_none() && slot.is_quick == Some(true) {
+            slot.ready = data.drawing().map(Ready::Drawing);
+        }
+        match &slot.ready {
+            Some(Ready::Pixels(pixels)) => draw_pixels(pixels, frame),
+            Some(Ready::Drawing(drawing)) => {
+                let started = Instant::now();
+                drawing.draw(frame);
+                if started.elapsed() <= SLOW {
+                    return true;
+                }
+                slot.is_quick = Some(false);
+            }
+            None => {}
+        }
         let scale = view.window().map_or(2.0, |w| w.backingScaleFactor());
         let wanted = info.pixel_width(frame.size.width * scale);
         // Compared with what was asked for, not with what came back, so that no
@@ -126,24 +155,26 @@ impl Images {
         if slot.asked < wanted.min(MAX_SIDE) && !slot.loading && !slot.failed {
             slot.loading = true;
             slot.asked = wanted;
-            self.load(source.clone(), data.clone(), info, wanted, view.retain());
+            let may_stay = slot.is_quick != Some(false);
+            self.load(source.clone(), data.clone(), info, wanted, may_stay, view.retain());
         }
         !slot.failed
     }
 
-    fn load(&self, source: ImageSource, data: Data, info: Info, width: f64, view: Retained<NSView>) {
+    fn load(&self, source: ImageSource, data: Data, info: Info, width: f64, may_stay: bool, view: Retained<NSView>) {
         #[cfg(feature = "drive")]
         self.0.loads.set(self.0.loads.get() + 1);
         let visit = self.0.visit.get();
         let owner = MainThreadBound::new((Rc::downgrade(&self.0), source, view), self.0.mtm);
         self.0.queue.exec_async(move || {
-            let pixels = data.pixels(info, width);
+            let ready = data.ready(info, width, may_stay);
             DispatchQueue::main().exec_async(move || {
                 let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
                 let (inner, source, view) = owner.into_inner(mtm);
-                if let Some(inner) = inner.upgrade().filter(|i| i.visit.get() == visit) {
-                    inner.loaded(&source, pixels, &view);
-                    view.setNeedsDisplay(true);
+                if let Some(inner) = inner.upgrade().filter(|i| i.visit.get() == visit)
+                    && let Some(frame) = inner.loaded(&source, ready, &view)
+                {
+                    view.setNeedsDisplayInRect(frame);
                 }
             });
         });
@@ -176,35 +207,96 @@ impl Images {
         !self.0.arrival_waiting.get() && self.0.slots.borrow().values().all(|s| !s.loading)
     }
 
-    /// How many images have pixels, how many failed, and how often any was loaded.
+    /// How many images are ready, how many failed, how often any was loaded, and
+    /// how much memory their pixels take.
     #[cfg(feature = "drive")]
-    pub fn counts(&self) -> (usize, usize, usize) {
+    pub fn state(&self) -> serde_json::Value {
         let slots = self.0.slots.borrow();
-        (slots.values().filter(|s| s.pixels.is_some()).count(), slots.values().filter(|s| s.failed).count(), self.0.loads.get())
+        serde_json::json!({
+            "shown": slots.values().filter(|s| s.ready.is_some()).count(),
+            "failed": slots.values().filter(|s| s.failed).count(),
+            "loads": self.0.loads.get(),
+            "bytes": slots.values().map(Slot::pixel_bytes).sum::<usize>(),
+        })
+    }
+}
+
+impl Slot {
+    fn pixel_bytes(&self) -> usize {
+        match &self.ready {
+            Some(Ready::Pixels(p)) => CGImage::bytes_per_row(Some(p)) * CGImage::height(Some(p)),
+            _ => 0,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        if matches!(self.ready, Some(Ready::Drawing(_))) { DRAWING } else { self.pixel_bytes() }
+    }
+
+    fn let_go(&mut self) {
+        self.ready = None;
+        self.asked = 0.0;
     }
 }
 
 impl Inner {
-    fn loaded(&self, source: &ImageSource, pixels: Option<CFRetained<CGImage>>, view: &NSView) {
+    /// Takes in what was loaded, and returns where it is to be drawn.
+    fn loaded(&self, source: &ImageSource, ready: Option<Ready>, view: &NSView) -> Option<NSRect> {
         let mut slots = self.slots.borrow_mut();
-        let Some(slot) = slots.get_mut(source) else { return };
+        let slot = slots.get_mut(source)?;
         slot.loading = false;
-        slot.failed = pixels.is_none();
-        slot.pixels = pixels;
+        slot.failed = ready.is_none();
+        if slot.info.is_some_and(|i| i.is_drawing) && ready.is_some() {
+            slot.is_quick = Some(matches!(ready, Some(Ready::Drawing(_))));
+        }
+        slot.ready = ready;
+        let frame = slot.frame;
 
-        let size = |s: &Slot| s.pixels.as_ref().map_or(0, |p| CGImage::bytes_per_row(Some(p)) * CGImage::height(Some(p)));
-        let mut total: usize = slots.values().map(size).sum();
+        let mut total: usize = slots.values().map(Slot::bytes).sum();
         // macOS may draw a little more than can be seen, to scroll smoothly.
         let on_screen = [view.visibleRect(), view.preparedContentRect()];
         let is_on_screen = |slot: &Slot| on_screen.iter().any(|r| NSIntersectsRect(*r, slot.frame));
         while total > MAX_BYTES {
             // One on screen would be loaded again at once, and push out another.
-            let others = slots.iter_mut().filter(|(s, slot)| *s != source && slot.pixels.is_some() && !is_on_screen(slot));
+            let others = slots.iter_mut().filter(|(s, slot)| *s != source && slot.ready.is_some() && !is_on_screen(slot));
             let Some((_, oldest)) = others.min_by_key(|(_, slot)| slot.drawn) else { break };
-            total -= size(oldest);
-            oldest.pixels = None;
-            oldest.asked = 0.0;
+            total -= oldest.bytes();
+            oldest.let_go();
         }
+        Some(frame)
+    }
+
+    /// Lets go of images that are far from the screen, once scrolling pauses.
+    fn rest_soon(self: &Rc<Self>, view: &NSView) {
+        *self.view.borrow_mut() = Some(objc2::rc::Weak::from_retained(&view.retain()));
+        self.wait_for_pause();
+    }
+
+    fn wait_for_pause(self: &Rc<Self>) {
+        if self.pause_waiting.replace(true) {
+            return;
+        }
+        let owner = MainThreadBound::new((Rc::downgrade(self), self.clock.get()), self.mtm);
+        let _ = DispatchQueue::main().after(DispatchTime::try_from(PAUSE).unwrap_or(DispatchTime::NOW), move || {
+            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+            let (inner, clock) = owner.get(mtm);
+            let Some(inner) = inner.upgrade() else { return };
+            inner.pause_waiting.set(false);
+            if inner.clock.get() == *clock { inner.rest() } else { inner.wait_for_pause() }
+        });
+    }
+
+    fn rest(&self) {
+        let Some(view) = self.view.borrow().as_ref().and_then(objc2::rc::Weak::load) else { return };
+        // One screen more on each side, so that going back a little loads nothing.
+        let mut near = view.visibleRect();
+        near.origin.y -= near.size.height;
+        near.size.height *= 3.0;
+        let mut slots = self.slots.borrow_mut();
+        for slot in slots.values_mut().filter(|s| s.ready.is_some() && !s.loading && !NSIntersectsRect(near, s.frame)) {
+            slot.let_go();
+        }
+        release_soon();
     }
 
     fn download(self: &Rc<Self>, url: &str) -> bool {

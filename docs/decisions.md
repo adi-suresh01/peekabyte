@@ -36,8 +36,10 @@ costs. Where nothing is said about VS Code, Peekabyte does the same.
 
 - SVGs are rewritten before macOS draws them, for embedded fonts, lists of fonts and
   centered labels. Fonts in them stay loaded until the app quits.
-- Decoded images share 48 MB. Those on screen always stay, and the rest are loaded
-  again when scrolled to.
+- SVGs are drawn from their lines each time and are not kept as pixels, which took up to
+  18 MB for each. One that takes longer than 12 ms is turned into pixels after all.
+- Decoded photos share 24 MB while scrolling. One second after it stops, only those on
+  screen and one screen further stay. The rest are loaded again when scrolled to.
 - The window uses the sRGB color space, which mutes very vivid photos slightly.
 
 ## Finding
@@ -107,8 +109,17 @@ costs. Where nothing is said about VS Code, Peekabyte does the same.
 
 ## Memory in the title bar
 
-- It is the figure that Activity Monitor shows. The first one comes after 5 seconds,
-  because macOS takes about 125 MB in between while it sets up the graphics.
+- It is the figure that Activity Monitor shows. The first one comes after 2 seconds,
+  because the app takes about 50 MB while it starts.
+
+## Drawing without the graphics chip
+
+- macOS draws what is in a window with the graphics chip, and takes 100 MB for that
+  whenever something changes. The app starts itself with `CA_ACCEL_BACKING=0`, so that
+  the processor does it. A scroll step then costs 3 to 5 ms of its time instead of 1 to 3.
+- Apple does not document this setting. If a later macOS ignores it, the app looks and
+  works the same, but takes 150 to 230 MB while scrolling again. `scripts/measure.sh
+  scroll` and a test notice that.
 
 ## PDFs
 

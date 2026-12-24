@@ -12,12 +12,15 @@ unsafe extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
 }
 
-/// Settings of macOS's allocator: pack small blocks tightly, and give large
-/// ones back when freed. Together they save 10 to 25 MB.
-const SETTINGS: [(&str, &str); 2] = [("MallocSpaceEfficient", "1"), ("MallocLargeCache", "0")];
+/// Settings of macOS. The first two are for its allocator: pack small blocks
+/// tightly, and give large ones back when freed. Together they save 10 to 25 MB.
+/// The last one has views drawn by the processor. The graphics chip takes 100 MB
+/// for it whenever something changes, such as while scrolling. Apple does not
+/// document this one. Should it go away, the app works as before, with more memory.
+const SETTINGS: [(&str, &str); 3] = [("MallocSpaceEfficient", "1"), ("MallocLargeCache", "0"), ("CA_ACCEL_BACKING", "0")];
 
-/// Starts the app over with the allocator settings, which are only read when a
-/// process starts. Call this first. It returns when they are in place, or if
+/// Starts the app over with these settings, which are only read when a process
+/// starts. Call this first. It returns when they are in place, or if
 /// starting over fails, because the app also works without them.
 pub fn start_lean() {
     if SETTINGS.iter().all(|(name, _)| std::env::var_os(name).is_some()) {

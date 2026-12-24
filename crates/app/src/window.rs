@@ -1414,7 +1414,7 @@ impl Window {
         let tab = |t: &Tab| serde_json::json!({
             "path": t.path, "temporary": t.temporary, "dirty": t.is_dirty(), "deleted": t.deleted, "raw": t.mode == Mode::Raw,
         });
-        let images = self.images().counts();
+        let images = self.images().state();
         let image = self.shown_image();
         let selected = {
             let editor = self.editor.borrow();
@@ -1460,7 +1460,7 @@ impl Window {
             "opened_outside": *self.opened_outside.borrow(),
             "image_edges": self.md.image_edges(),
             "image_zoom": image.as_ref().map(|view| view.zoom()),
-            "images": { "shown": images.0, "failed": images.1, "loads": images.2 },
+            "images": images,
             "focus": if self.has_focus(self.md.page()) || self.pdf.borrow().as_ref().is_some_and(|p| self.has_focus(p.pages())) {
                 "page"
             } else if self.editor.borrow().as_ref().is_some_and(|e| self.has_focus(e.text_view())) {

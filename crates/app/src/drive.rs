@@ -30,7 +30,7 @@ pub struct Driver {
     /// When the last search began, and how long finding took.
     searched: Option<Instant>,
     find_time: Duration,
-    /// The most memory used while going through a PDF.
+    /// The most memory used while scrolling.
     most: u64,
     /// How long each step through a PDF took, with everything on it.
     steps: Vec<Duration>,
@@ -131,7 +131,10 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "close" => window.close_tab(),
         "reopen" => window.reopen_tab(),
         "scroll-to" => window.scroll_to(arg.parse().expect("scroll-to takes a source offset")),
-        "scroll-y" => window.md().set_scroll_y(arg.parse().expect("scroll-y takes points")),
+        "scroll-y" => {
+            window.md().set_scroll_y(arg.parse().expect("scroll-y takes points"));
+            set(&|d| d.most = d.most.max(crate::memory::footprint()));
+        }
         "click-link" => window.md().click_link(arg.parse().expect("click-link takes a number")),
         "copy-all" => {
             // A pasteboard of its own, so tests never touch the real clipboard.

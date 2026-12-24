@@ -1055,6 +1055,53 @@ fn images_load_once_and_then_rest() {
 }
 
 #[test]
+fn scrolling_takes_little_memory() {
+    // The graphics chip would draw faster, but takes 100 MB for it.
+    let part = format!("{}![x](a.svg)\n\n", "Some `code` and [a link](b.md) in a line of text.\n\n".repeat(20));
+    let folder = Folder::new(&[("a.md", &part.repeat(12)), ("a.svg", SVG)]);
+    let steps: String = (1..200).map(|i| format!("scroll-y {}\n", i * 50)).collect();
+    let s = folder.drive(&format!("open a.md\nwait-images\n{steps}"));
+    assert!(s["scroll"].as_f64().unwrap() > 9000.0, "{}", s["scroll"]);
+    let most = s["most_mb"].as_u64().unwrap();
+    assert!((10..90).contains(&most), "{most} MB");
+}
+
+#[test]
+fn drawings_are_not_kept_as_pixels_unless_they_are_slow() {
+    let dot = |i: u32| format!("<circle cx='{}' cy='{}' r='9' fill='none' stroke='#ff0000'/>", i % 1999, i % 997);
+    let slow = SVG.replace("</svg>", &((0..60_000).map(dot).collect::<String>() + "</svg>"));
+    let folder = Folder::new(&[("quick.md", "![x](quick.svg)"), ("quick.svg", SVG), ("slow.md", "![x](slow.svg)"), ("slow.svg", &slow), ("b.md", "b")]);
+    let show = |script: &str| {
+        let s = folder.drive(&format!("{script}\nwait-images\nwait 100\nfind-color ff0000"));
+        assert!(s["color_at"].is_array(), "{script}: it is on screen: {s}");
+        s["images"]["bytes"].as_u64().unwrap()
+    };
+    assert_eq!(show("open quick.md"), 0);
+    assert_eq!(show("open quick.svg\nwait-images\nzoom in"), 0);
+    assert_eq!(show("open quick.md\nwait-images\nopen b.md\nopen quick.md"), 0);
+    assert!(show("open slow.md") > 1_000_000);
+}
+
+#[test]
+fn images_out_of_sight_are_let_go() {
+    let names: Vec<_> = (0..12).map(|i| format!("{i}.bmp")).collect();
+    let page: String = names.iter().map(|n| format!("![x]({n})\n\n")).collect();
+    let folder = Folder::new(&[("a.md", &page)]);
+    for (i, name) in names.iter().enumerate() {
+        std::fs::write(folder.path(name), bmp(1700, 1000 + i as u32)).unwrap();
+    }
+    let steps: String = (0..12).map(|i| format!("scroll-y {}\nwait-images\n", i * 400)).collect();
+    let s = folder.drive(&format!("resize 900 700\nopen a.md\n{steps}wait 2500"));
+    let (shown, loads) = (s["images"]["shown"].as_u64().unwrap(), s["images"]["loads"].as_u64().unwrap());
+    // What is on screen, and one more screen on each side.
+    assert!((2..=5).contains(&shown), "{}", s["images"]);
+    assert!(loads >= 9, "{}", s["images"]);
+    // Going a little back and forth loads nothing again.
+    let back = folder.drive(&format!("resize 900 700\nopen a.md\n{steps}wait 2500\nscroll-y 4200\nwait 200\nscroll-y 4400\nwait 300"));
+    assert_eq!(back["images"]["loads"], loads);
+}
+
+#[test]
 fn the_keyboard_stays_with_the_content() {
     let folder = Folder::new(&[("a.md", "a"), ("b.txt", "b")]);
     let focus = |script: &str| folder.drive(script)["focus"].as_str().unwrap().to_owned();

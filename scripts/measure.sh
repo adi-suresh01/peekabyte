@@ -5,6 +5,7 @@
 #   scripts/measure.sh ten              9 more files open as tabs, limit +10MB
 #   scripts/measure.sh churn            20 files opened and closed, limit +10MB
 #   scripts/measure.sh image            a 6000x4000 image opened, zoomed and closed
+#   scripts/measure.sh scroll           the most while scrolling a long page, limit 90MB
 #   scripts/measure.sh search           10,000 results, then closed again, limit +10MB
 #   scripts/measure.sh speed            launch, opening files, and finding text
 #   RUNS=3 scripts/measure.sh one ten   repeat; everything runs side by side
@@ -22,6 +23,7 @@ runs=${RUNS:-1}
 settle=10
 limit_one=60
 limit_growth=10
+limit_scroll=90
 
 cargo build --quiet --release -p peekabyte --features drive
 app=$PWD/target/release/peekabyte
@@ -135,6 +137,17 @@ search-key return
 wait 500
 search-key escape
 close"
+}
+
+scroll() {
+  local name="scroll$1"
+  repeat 20 > "$tmp/$name.md"
+  start "$name" <<< "open $tmp/$name.md
+wait 5000
+$(seq -f 'scroll-y %.0f' 60 60 30000)
+state $tmp/$name.state"
+  await "$tmp/$name.state" "$name"
+  check "scroll #$1, most" "$(grep -oE '"most_mb":[0-9]+' "$tmp/$name.state" | cut -d: -f2)" "$limit_scroll"
 }
 
 # repeat COUNT: typical.md over and over, each copy with its own words.
