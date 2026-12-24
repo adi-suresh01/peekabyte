@@ -13,7 +13,8 @@ use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize
 use wisp_core::theme::theme;
 
 use crate::images::Images;
-use crate::page::{PageLayout, PageView, scroll_to_char, top_char};
+use crate::layout::TextLayout;
+use crate::page::{PageView, scroll_to_char, top_char};
 use crate::render::{Rendered, color};
 
 const SIDE_PADDING: f64 = 26.0;
@@ -24,6 +25,7 @@ pub struct MdView {
     page: Retained<PageView>,
     /// The text view does not keep its storage alive when built this way.
     storage: Retained<NSTextStorage>,
+    layout: Retained<TextLayout>,
     shown: RefCell<Shown>,
     images: Images,
 }
@@ -40,7 +42,7 @@ impl MdView {
         // Building the layout manager by hand selects TextKit 1, which is what
         // draws text blocks and tables.
         let storage = NSTextStorage::new();
-        let layout = PageLayout::create();
+        let layout = TextLayout::create();
         // Laying out only what is visible makes macOS guess the rest, and the
         // page then jumps while scrolling. A 140KB file takes about 50ms in full.
         layout.setAllowsNonContiguousLayout(false);
@@ -62,8 +64,6 @@ impl MdView {
         page.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
         page.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         page.setTextContainerInset(NSSize::new(SIDE_PADDING, TOP_PADDING));
-        page.setUsesFindBar(true);
-        page.setIncrementalSearchingEnabled(true);
         // Links already carry their color, so only the pointer is set here.
         let hand: Retained<AnyObject> = NSCursor::pointingHandCursor().into_super().into_super();
         let link = NSDictionary::from_retained_objects(&[unsafe { NSCursorAttributeName }], &[hand]);
@@ -76,7 +76,7 @@ impl MdView {
         scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(true);
         scroll.setDocumentView(Some(&page));
-        let view = Self { scroll, page, storage, shown: RefCell::default(), images: Images::new(mtm) };
+        let view = Self { scroll, page, storage, layout, shown: RefCell::default(), images: Images::new(mtm) };
         view.restyle();
         view
     }
@@ -100,7 +100,12 @@ impl MdView {
         &self.page
     }
 
+    pub fn layout(&self) -> &TextLayout {
+        &self.layout
+    }
+
     pub fn show(&self, rendered: Rendered) {
+        self.layout.set_marks(Vec::new(), 0);
         self.page.set_tables(rendered.tables);
         self.storage.setAttributedString(&rendered.text);
         *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors };
@@ -109,6 +114,7 @@ impl MdView {
 
     /// Drops the document, so a hidden or empty view holds no content.
     pub fn clear(&self) {
+        self.layout.set_marks(Vec::new(), 0);
         self.page.set_tables(Vec::new());
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
@@ -176,10 +182,6 @@ impl MdView {
                 (r.origin.x, r.origin.x + r.size.width)
             })
             .collect()
-    }
-
-    pub fn is_finding(&self) -> bool {
-        objc2_app_kit::NSTextFinderBarContainer::isFindBarVisible(&*self.scroll)
     }
 
     /// Clicks the `n`th link on the page.

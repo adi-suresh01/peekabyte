@@ -7,8 +7,10 @@ mod editor;
 #[cfg(feature = "drive")]
 mod drive;
 mod files;
+mod find_bar;
 mod image_view;
 mod images;
+mod layout;
 mod md_view;
 mod memory;
 mod menu;
@@ -169,8 +171,23 @@ define_class!(
         }
 
         #[unsafe(method(findInFile:))]
-        fn find_in_file(&self, sender: Option<&AnyObject>) {
-            self.with_front(|w| w.find(sender));
+        fn find_in_file(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.find(false));
+        }
+
+        #[unsafe(method(replaceInFile:))]
+        fn replace_in_file(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.find(true));
+        }
+
+        #[unsafe(method(findNext:))]
+        fn find_next(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.find_step(1));
+        }
+
+        #[unsafe(method(findPrevious:))]
+        fn find_previous(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.find_step(-1));
         }
 
         #[unsafe(method(zoomIn:))]

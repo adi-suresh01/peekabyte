@@ -1,19 +1,16 @@
-//! The text view that shows a rendered document, and the layout manager that
-//! draws the background of inline code.
+//! The text view that shows a rendered document.
 
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer,
-    NSTextView,
+    NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer, NSTextView,
 };
-use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString};
-use wisp_core::theme::theme;
+use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, NSString};
 
-use crate::render::{CELL_END, MARKER_START, TableFit, color};
+use crate::render::{CELL_END, MARKER_START, TableFit};
 
 type LinkHandler = Box<dyn Fn(&str)>;
 
@@ -180,6 +177,34 @@ pub fn scroll_to_char(view: &NSTextView, char: usize) {
     view.scrollPoint(NSPoint::new(0.0, line.origin.y + view.textContainerInset().height));
 }
 
+/// Where a piece of the text is in its view.
+pub fn rect_of(view: &NSTextView, (start, len): (u32, u32)) -> Option<NSRect> {
+    let (layout, container) = unsafe { (view.layoutManager()?, view.textContainer()?) };
+    let chars = NSRange::new(start as usize, len as usize);
+    if chars.location + chars.length > view.string().length() {
+        return None;
+    }
+    let glyphs = unsafe { layout.glyphRangeForCharacterRange_actualCharacterRange(chars, std::ptr::null_mut()) };
+    let r = layout.boundingRectForGlyphRange_inTextContainer(glyphs, &container);
+    let origin = view.textContainerOrigin();
+    Some(NSRect::new(NSPoint::new(r.origin.x + origin.x, r.origin.y + origin.y), r.size))
+}
+
+/// Brings a piece of the text into the middle, unless it can be seen already.
+/// `covered` is how much of the top something else hides.
+pub fn reveal(view: &NSTextView, piece: (u32, u32), covered: f64) {
+    let Some(r) = rect_of(view, piece) else { return };
+    let seen = view.visibleRect();
+    let (top, bottom) = (r.origin.y, r.origin.y + r.size.height);
+    if top < seen.origin.y + covered || bottom > seen.origin.y + seen.size.height {
+        let y = (top + bottom - seen.size.height) / 2.0;
+        view.scrollPoint(NSPoint::new(seen.origin.x, y.round().max(0.0)));
+    }
+    // Sideways, for long lines that do not wrap.
+    let around = NSRect::new(NSPoint::new((r.origin.x - 60.0).max(0.0), r.origin.y), NSSize::new(r.size.width + 120.0, r.size.height));
+    view.scrollRectToVisible(around);
+}
+
 /// Whether the picture of a view on screen has 8 bits per color channel.
 #[cfg(feature = "drive")]
 pub fn is_8_bit(view: &objc2_app_kit::NSView) -> bool {
@@ -191,38 +216,4 @@ pub fn is_8_bit(view: &objc2_app_kit::NSView) -> bool {
         contents.is_none_or(|c| !format!("{c:?}").contains("RGhA"))
     };
     inner.is_some_and(|layers| layers.iter().all(is_8_bit))
-}
-
-define_class!(
-    #[unsafe(super(NSLayoutManager))]
-    #[name = "WispPageLayout"]
-    pub struct PageLayout;
-
-    impl PageLayout {
-        /// Rounds the background of inline code. Selection is drawn through
-        /// here too and is left as it is.
-        #[unsafe(method(fillBackgroundRectArray:count:forCharacterRange:color:))]
-        fn fill_background(&self, rects: *const NSRect, count: usize, range: NSRange, fill: &NSColor) {
-            if !fill.isEqual(Some(&color(theme().inline_code_bg))) {
-                return unsafe {
-                    msg_send![super(self), fillBackgroundRectArray: rects, count: count, forCharacterRange: range, color: fill]
-                };
-            }
-            for r in unsafe { std::slice::from_raw_parts(rects, count) } {
-                let inset = (r.size.height * 0.09).round();
-                let area = NSRect::new(
-                    NSPoint::new(r.origin.x - 2.0, r.origin.y + inset),
-                    NSSize::new(r.size.width + 4.0, r.size.height - 2.0 * inset),
-                );
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, 4.0, 4.0).fill();
-            }
-        }
-    }
-);
-
-impl PageLayout {
-    pub fn create() -> Retained<NSLayoutManager> {
-        let this: Retained<Self> = unsafe { msg_send![Self::alloc(), init] };
-        this.into_super()
-    }
 }

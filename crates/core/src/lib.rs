@@ -2,9 +2,11 @@
 
 pub mod doc;
 pub mod files;
+pub mod find;
 mod frontmatter;
 pub mod highlight;
 pub mod kind;
+pub mod lines;
 mod html;
 pub mod markdown;
 pub mod quickopen;

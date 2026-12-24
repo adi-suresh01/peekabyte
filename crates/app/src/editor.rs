@@ -9,7 +9,7 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBaselineOffsetAttributeName, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSLayoutManager, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
+    NSForegroundColorAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
     NSTextContainer, NSTextInputTraitType, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
     NSTextView, NSView,
 };
@@ -21,6 +21,7 @@ use wisp_core::highlight::{TokenKind, highlight};
 use wisp_core::text::{Edit, byte_offset, indent_unit, utf16_len};
 use wisp_core::theme::theme;
 
+use crate::layout::TextLayout;
 use crate::page::{scroll_to_char, top_char};
 use crate::render::{color, token_color};
 
@@ -63,6 +64,8 @@ pub struct State {
     /// Set while the app itself changes the text.
     is_loading: Cell<bool>,
     is_composing: Cell<bool>,
+    /// Set while text is put in that must stay exactly as it is.
+    is_exact: Cell<bool>,
     indent: Cell<&'static str>,
     /// Start, length and kind of each colored piece, in UTF-16 units.
     tokens: RefCell<Vec<(u32, u32, TokenKind)>>,
@@ -101,7 +104,7 @@ define_class!(
         #[unsafe(method(shouldChangeTextInRange:replacementString:))]
         fn should_change(&self, range: NSRange, text: Option<&NSString>) -> bool {
             let allowed: bool = unsafe { msg_send![super(self), shouldChangeTextInRange: range, replacementString: text] };
-            let text = text.filter(|_| allowed && !self.ivars().is_loading.get()).map(|t| t.to_string());
+            let text = text.filter(|_| allowed && !self.ivars().is_loading.get() && !self.ivars().is_exact.get()).map(|t| t.to_string());
             let fitting = text.as_ref().map(|t| with_eol(t, self.ivars().setup.eol)).filter(|f| Some(f) != text.as_ref());
             if let Some(fitting) = &fitting {
                 let () = unsafe { msg_send![self, insertText: &*NSString::from_str(fitting), replacementRange: range] };
@@ -191,6 +194,13 @@ impl EditorView {
         let () = unsafe { msg_send![self, insertText: &*NSString::from_str(text), replacementRange: selection] };
     }
 
+    /// Replaces a part of the text, which is one step to undo.
+    pub fn replace(&self, range: NSRange, text: &str) {
+        self.ivars().is_exact.set(true);
+        let () = unsafe { msg_send![self, insertText: &*NSString::from_str(text), replacementRange: range] };
+        self.ivars().is_exact.set(false);
+    }
+
     /// Finds the colors again once typing pauses.
     fn color_soon(&self) {
         let state = self.ivars();
@@ -261,13 +271,14 @@ pub struct Editor {
     view: Retained<EditorView>,
     /// The text view does not keep its storage alive when built this way.
     storage: Retained<NSTextStorage>,
+    layout: Retained<TextLayout>,
 }
 
 impl Editor {
     pub fn new(mtm: MainThreadMarker, frame: NSRect, text: &str, setup: Setup, on_event: impl Fn(EditorEvent) + 'static) -> Self {
         let zoom = setup.zoom;
         let storage = NSTextStorage::new();
-        let layout = NSLayoutManager::new();
+        let layout = TextLayout::create();
         // Lines have one height, so guessing the height of a long text works.
         layout.setAllowsNonContiguousLayout(text.len() > MAX_LAID_OUT);
         storage.addLayoutManager(&layout);
@@ -283,6 +294,7 @@ impl Editor {
             on_event: OnceCell::new(),
             is_loading: Cell::new(true),
             is_composing: Cell::default(),
+            is_exact: Cell::default(),
             indent: Cell::new(indent_unit(text)),
             tokens: RefCell::default(),
             color_timer: RefCell::default(),
@@ -296,8 +308,6 @@ impl Editor {
         view.setRichText(false);
         view.setImportsGraphics(false);
         view.setAllowsUndo(false);
-        view.setUsesFindBar(true);
-        view.setIncrementalSearchingEnabled(true);
         // Everything that would change what is typed.
         view.setAutomaticQuoteSubstitutionEnabled(false);
         view.setAutomaticDashSubstitutionEnabled(false);
@@ -341,11 +351,15 @@ impl Editor {
         view.ivars().is_loading.set(false);
         view.find_colors();
         view.color_visible();
-        Self { scroll, view, storage }
+        Self { scroll, view, storage, layout }
     }
 
     pub fn view(&self) -> &NSView {
         &self.scroll
+    }
+
+    pub fn layout(&self) -> &TextLayout {
+        &self.layout
     }
 
     /// The view that takes the keyboard.

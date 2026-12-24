@@ -223,7 +223,112 @@ fn resizing_keeps_the_place_and_the_height_right() {
 
 #[test]
 fn find_opens_the_find_bar() {
-    assert_eq!(drive(&[("a.md", "x")], "open a.md\nfind")["finding"], true);
+    let s = drive(&[("a.md", "x")], "open a.md\nfind");
+    assert_eq!((&s["find"]["open"], &s["focus"]), (&Value::from(true), &Value::from("find")));
+}
+
+/// The query, the number of the match it is at, and how many there are.
+fn found(state: &Value) -> (String, u64, u64) {
+    let f = &state["find"];
+    (f["label"].as_str().unwrap_or("none").to_owned(), f["current"].as_u64().unwrap_or(0), f["total"].as_u64().unwrap_or(0))
+}
+
+fn hits(label: &str, current: u64, total: u64) -> (String, u64, u64) {
+    (label.to_owned(), current, total)
+}
+
+#[test]
+fn find_counts_and_goes_up_and_down() {
+    let folder = Folder::new(&[("a.md", "one Fox\n\n| a | fox |\n|---|---|\n| b | **fo**x |\n"), ("b.txt", "fox")]);
+    let find = |script: &str| found(&folder.drive(&format!("open a.md\nfind\nfind-type fox\n{script}")));
+    assert_eq!(find(""), hits("1 of 3", 1, 3));
+    assert_eq!(find("find-key down"), hits("2 of 3", 2, 3));
+    assert_eq!(find("find-click Next Match\nfind-click Next Match"), hits("3 of 3", 3, 3));
+    // Round to the other end.
+    assert_eq!(find("find-key up"), hits("3 of 3", 3, 3));
+    assert_eq!(find("find-click Previous Match\nfind-key return"), hits("1 of 3", 1, 3));
+    assert_eq!(find("find-type foxes"), hits("No results", 0, 0));
+    assert_eq!(find("find-type "), hits("", 0, 0));
+    // The other tab has matches of its own.
+    assert_eq!(find("open b.txt"), hits("1 of 1", 1, 1));
+}
+
+#[test]
+fn the_find_bar_has_arrows_that_point_up_and_down() {
+    let s = drive(&[("a.md", "x")], "open a.md\nfind");
+    assert_eq!(s["find"]["buttons"], serde_json::json!(["arrow.up", "arrow.down", "xmark"]));
+    let size = &s["find"]["size"];
+    assert!(size[0].as_f64().unwrap() >= 420.0 && size[1].as_f64().unwrap() >= 40.0, "{size}");
+    // It never sticks out of a small window.
+    let s = drive(&[("a.md", "x")], "resize 400 270\nopen a.md\nfind");
+    let edges = &s["find"]["edges"];
+    assert!(edges[0].as_f64().unwrap() >= 0.0 && edges[1].as_f64().unwrap() <= edges[2].as_f64().unwrap(), "{edges}");
+}
+
+#[test]
+fn a_match_far_away_is_scrolled_to_and_marked() {
+    for (name, text) in [("a.md", long("a").replace("paragraph 250", "needle")), ("a.txt", long("a").replace("paragraph 250", "needle"))] {
+        let folder = Folder::new(&[(name, &text)]);
+        let before = folder.drive(&format!("open {name}\nfind\nwait 50"));
+        assert_eq!((before["find"]["marked"].as_bool(), before["find"]["on_screen"].as_bool()), (Some(false), None), "{name}");
+        let s = folder.drive(&format!("open {name}\nfind\nfind-type needle\nwait 50"));
+        assert_eq!((s["find"]["marked"].as_bool(), s["find"]["on_screen"].as_bool()), (Some(true), Some(true)), "{name}: {}", s["find"]);
+        // Closing leaves the match selected and the keyboard with the content.
+        let s = folder.drive(&format!("open {name}\nfind\nfind-type needle\nfind-key escape\nwait 50"));
+        assert_eq!((s["find"]["open"].as_bool(), s["find"]["marked"].as_bool()), (Some(false), Some(false)), "{name}");
+        assert_eq!(s["selected"], "needle");
+        assert_eq!(s["focus"], if name == "a.md" { "page" } else { "editor" });
+    }
+}
+
+#[test]
+fn find_starts_from_where_you_are_and_goes_on_without_the_bar() {
+    let text = "cat 1\n".repeat(3) + &long("x") + "cat 2\n" + &long("x") + "cat 3\n";
+    let folder = Folder::new(&[("a.txt", &text)]);
+    let from_middle = format!("open a.txt\ncursor {}\nscroll-to {}\nfind\nfind-type cat", 200, 200);
+    assert_eq!(found(&folder.drive(&from_middle)), hits("4 of 5", 4, 5));
+    let s = folder.drive(&format!("{from_middle}\nfind-key escape\nfind-next"));
+    assert_eq!(s["find"]["open"], false);
+    assert_eq!(s["selected_at"].as_u64().unwrap() as usize, text.rfind("cat 3").unwrap());
+    // What is selected is what to look for.
+    let s = folder.drive("open a.txt\nselect 0 5\nfind");
+    assert_eq!((s["find"]["query"].as_str(), found(&s)), (Some("cat 1"), hits("1 of 3", 1, 3)));
+}
+
+#[test]
+fn matches_follow_what_is_typed() {
+    let folder = Folder::new(&[("a.txt", "cat dog cat")]);
+    assert_eq!(found(&folder.drive("open a.txt\nfind\nfind-type cat\ncursor 0\ntype cat ")), hits("1 of 3", 1, 3));
+    assert_eq!(found(&folder.drive("open a.txt\nfind\nfind-type cat\ncursor 0\ntype cat \nundo\nundo\nundo\nundo")).2, 2);
+}
+
+#[test]
+fn replacing_one_or_all() {
+    let folder = Folder::new(&[("a.txt", "cat\r\ndog Cat\ncat"), ("b.md", "cat")]);
+    let start = "open a.txt\nfind-replace\nfind-type cat\nreplace-with cow";
+    let s = folder.drive(&format!("{start}\nfind-click Replace"));
+    assert_eq!(s["text"], "cow\r\ndog Cat\ncat");
+    assert_eq!(found(&s), hits("1 of 2", 1, 2));
+    let s = folder.drive(&format!("{start}\nfind-click Replace All"));
+    assert_eq!((s["text"].as_str(), found(&s)), (Some("cow\r\ndog cow\ncow"), hits("No results", 0, 0)));
+    // One undo brings all of them back.
+    assert_eq!(folder.drive(&format!("{start}\nfind-click Replace All\nundo"))["text"], "cat\r\ndog Cat\ncat");
+    // The new text may contain the old.
+    assert_eq!(folder.drive("open a.txt\nfind-replace\nfind-type cat\nreplace-with cat cat\nfind-click Replace All")["text"], "cat cat\r\ndog cat cat\ncat cat");
+    // A rendered page can't be changed.
+    assert_eq!(folder.drive("open b.md\nfind-replace")["find"]["buttons"], serde_json::json!(["arrow.up", "arrow.down", "xmark"]));
+}
+
+#[test]
+fn find_survives_whatever_happens_to_the_content() {
+    let folder = Folder::new(&[("a.md", "cat\n\n<details>\n<summary>s</summary>\n\ncat\n\n</details>\n"), ("p.png", "not a picture")]);
+    let start = "open a.md\nfind\nfind-type cat";
+    assert_eq!(found(&folder.drive(&format!("{start}\nclick-link 0"))), hits("1 of 2", 1, 2));
+    assert_eq!(found(&folder.drive(&format!("{start}\ntoggle"))), hits("1 of 2", 1, 2));
+    assert_eq!(found(&folder.drive(&format!("{start}\nzoom in\ntheme light"))), hits("1 of 1", 1, 1));
+    assert_eq!(found(&folder.drive(&format!("{start}\nwrite a.md dog\nwait 600"))), hits("No results", 0, 0));
+    assert_eq!(found(&folder.drive(&format!("{start}\nclose"))), hits("No results", 0, 0));
+    assert_eq!(folder.drive(&format!("{start}\nopen p.png\nfind-next\nfind-key escape"))["find"]["open"], false);
 }
 
 #[test]

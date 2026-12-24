@@ -1,5 +1,7 @@
 //! One window: sidebar on the left, content on the right.
 
+mod finding;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -9,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::ProtocolObject;
 use wisp_core::doc::Document;
 use wisp_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
 use wisp_core::highlight::lang_for_path;
@@ -47,8 +49,10 @@ use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::support::{self, session_changed};
 use crate::toast::Toast;
 use crate::watch::{Watcher, real_path};
+use finding::Finding;
 
 pub struct Window {
+    finding: Finding,
     this: Weak<Window>,
     ns: Retained<NSWindow>,
     /// Shows and hides the sidebar.
@@ -146,6 +150,7 @@ impl Window {
         split.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
 
         let window = Rc::new_cyclic(|this: &Weak<Self>| Self {
+            finding: Finding::default(),
             ns,
             hide_button: hide,
             bar,
@@ -689,6 +694,7 @@ impl Window {
         if is_new {
             self.update_labels();
         }
+        self.look_again();
         self.keep_soon();
     }
 
@@ -731,6 +737,7 @@ impl Window {
             });
             let anchor = self.tabs.borrow().active().map_or(0, |t| t.anchor);
             self.go_to(anchor);
+            self.look_elsewhere();
             release_soon();
         }
         if let Some(tab) = self.tabs.borrow().active() {
@@ -914,6 +921,7 @@ impl Window {
         {
             editor.text_view().setSelectedRange(selection);
         }
+        self.look_again();
     }
 
     /// Fills the tab with an image. Returns false if the file is not one.
@@ -958,6 +966,7 @@ impl Window {
         self.set_colors();
         self.sidebar.restyle();
         self.md.restyle();
+        self.restyle_find();
         self.bar.setNeedsDisplay(true);
         self.toast.hide();
         match self.shown_image() {
@@ -1031,15 +1040,6 @@ impl Window {
         NSWorkspace::sharedWorkspace().openURL(url);
     }
 
-    /// Passes a find command to the page, wherever the keyboard focus is.
-    pub fn find(&self, sender: Option<&AnyObject>) {
-        self.focus_content();
-        match &*self.editor.borrow() {
-            Some(editor) => unsafe { editor.text_view().performTextFinderAction(sender) },
-            None => unsafe { self.md.page().performTextFinderAction(sender) },
-        }
-    }
-
     fn follow(&self, link: &str) {
         if let Some(id) = link.strip_prefix(DETAILS_LINK).and_then(|id| id.parse().ok()) {
             let mut open = self.open_details.borrow_mut();
@@ -1050,6 +1050,7 @@ impl Window {
             let y = self.md.scroll_y();
             self.load();
             self.md.set_scroll_y(y);
+            self.look_again();
             return;
         }
         let Some(from) = self.tabs.borrow().active().map(|t| t.path.clone()) else { return };
@@ -1152,6 +1153,12 @@ impl Window {
         });
         let images = self.images().counts();
         let image = self.shown_image();
+        let selected = {
+            let editor = self.editor.borrow();
+            let view: &objc2_app_kit::NSTextView = editor.as_ref().map_or(self.md.page(), |e| e.text_view());
+            let range = view.selectedRange();
+            (range.length > 0).then(|| (range.location, view.string().substringWithRange(range).to_string()))
+        };
         serde_json::json!({
             "tabs": tabs.iter().map(tab).collect::<Vec<_>>(),
             "active": tabs.active().map(|t| t.path.clone()),
@@ -1162,7 +1169,9 @@ impl Window {
             "tables": self.md.page().table_edges(),
             "text_height": self.md.page().text_height(),
             "scroll": self.md.scroll_y(),
-            "finding": self.md.is_finding(),
+            "find": self.finding_state(),
+            "selected": selected.as_ref().map(|(_, text)| text),
+            "selected_at": selected.as_ref().map(|(at, _)| at),
             "zoom": self.zoom.get(),
             "tree": self.sidebar.rows(),
             "name_width": self.sidebar.name_width(),
@@ -1184,6 +1193,8 @@ impl Window {
                 "page"
             } else if self.editor.borrow().as_ref().is_some_and(|e| self.has_focus(e.text_view())) {
                 "editor"
+            } else if self.finding.has_focus() {
+                "find"
             } else if self.has_focus(&self.ns) {
                 "nothing"
             } else {

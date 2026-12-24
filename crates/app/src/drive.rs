@@ -10,12 +10,12 @@ use objc2::rc::Weak;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSTextFinderAction, NSView,
+    NSApplication, NSBitmapImageFileType, NSPasteboard, NSPasteboardTypeString, NSView,
 };
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_quartz_core::CALayer;
 use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
-use wisp_core::theme::Appearance;
+use wisp_core::theme::{Appearance, Rgba, theme};
 
 use crate::AppDelegate;
 use crate::image_view::ImageView;
@@ -132,10 +132,25 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
             set(&|d| d.clipboard = text.clone());
         }
-        "find" => {
-            let item = NSMenuItem::new(app.mtm());
-            item.setTag(NSTextFinderAction::ShowFindInterface.0);
-            window.find(Some(&item));
+        "find" => window.find(false),
+        "find-replace" => window.find(true),
+        "find-type" => window.find_bar().type_query(arg),
+        "replace-with" => window.find_bar().type_replacement(arg),
+        "find-next" => window.find_step(1),
+        "find-click" => window.find_bar().click(arg),
+        "find-key" => {
+            let command = match arg {
+                "up" => sel!(moveUp:),
+                "down" => sel!(moveDown:),
+                "escape" => sel!(cancelOperation:),
+                _ => sel!(insertNewline:),
+            };
+            window.find_bar().press(command, arg == "shift-return");
+        }
+        "select" => {
+            let (at, len) = arg.split_once(' ').expect("takes a place and a length");
+            let range = NSRange::new(at.parse().expect("a number"), len.parse().expect("a number"));
+            window.with_editor(|e| e.setSelectedRange(range));
         }
         "folder" => window.set_folder(Path::new(arg)),
         "toggle" => window.toggle_raw(),
@@ -264,7 +279,11 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let mut state = window.state();
             state["clipboard_text"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.clipboard.clone()).into();
             state["image_alive"] = app.ivars().driver.borrow().as_ref().and_then(|d| d.image.as_ref()).map(|i| i.load().is_some()).into();
-            let row = window.frame_view().and_then(|v| row_across(&v)).unwrap_or_default();
+            let (width, pixels) = window.frame_view().and_then(|v| pixels(&v)).unwrap_or_default();
+            // A line across the middle of the window.
+            let row = if width > 0 { &pixels[pixels.len() / width / 2 * width..][..width] } else { &[] };
+            let Rgba(r, g, b, a) = theme().find_match;
+            state["find"]["marked"] = pixels.contains(&u32::from_le_bytes([r, g, b, a])).into();
             state["lines_across"] = (1..row.len()).filter(|x| row[*x] != row[x - 1]).collect();
             // Near the left and right edge, clear of the scroll bar.
             let hex = |x: usize| row.get(x).map(|p| p.to_le_bytes()).map(|[r, g, b, _]| format!("{r:02x}{g:02x}{b:02x}"));
@@ -312,9 +331,9 @@ fn draw_raised(top: &CALayer, layer: &CALayer, context: &CGContext) {
     }
 }
 
-/// The pixels along a line across the middle of the window. Reads the layers as
-/// they are on screen, so it also finds what should be gone.
-fn row_across(view: &NSView) -> Option<Vec<u32>> {
+/// Width of the window and its pixels, row by row. Reads the layers as they are
+/// on screen, so it also finds what should be gone.
+fn pixels(view: &NSView) -> Option<(usize, Vec<u32>)> {
     let size = view.bounds().size;
     let (width, height) = (size.width as usize, size.height as usize);
     let mut pixels = vec![0_u32; width * height];
@@ -325,5 +344,5 @@ fn row_across(view: &NSView) -> Option<Vec<u32>> {
     top.renderInContext(&context);
     draw_raised(&top, &top, &context);
     drop(context);
-    Some(pixels[height / 2 * width..][..width].to_vec())
+    Some((width, pixels))
 }
