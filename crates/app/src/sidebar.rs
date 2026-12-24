@@ -15,9 +15,9 @@ use objc2_app_kit::{
     NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
-use wisp_core::kind::{FileKind, classify};
-use wisp_core::theme::theme;
-use wisp_core::tree::{Entry, new_name_error, read_dir, rename};
+use peekabyte_core::kind::{FileKind, classify};
+use peekabyte_core::theme::theme;
+use peekabyte_core::tree::{Entry, new_name_error, read_dir, rename};
 
 use crate::decode::file_url;
 use crate::files::trash;
@@ -60,7 +60,7 @@ enum NodeKind {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "WispNode"]
+    #[name = "PeekabyteNode"]
     #[ivars = NodeState]
     pub struct Node;
 );
@@ -123,7 +123,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispSidebar"]
+    #[name = "PeekabyteSidebar"]
     #[ivars = State]
     pub struct Sidebar;
 
@@ -759,7 +759,7 @@ impl Sidebar {
 define_class!(
     #[unsafe(super(NSOutlineView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispTree"]
+    #[name = "PeekabyteTree"]
     pub struct Tree;
 
     impl Tree {
@@ -780,7 +780,7 @@ define_class!(
     /// Draws the chosen row in the theme's colors.
     #[unsafe(super(NSTableRowView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispRow"]
+    #[name = "PeekabyteRow"]
     pub struct Row;
 
     impl Row {

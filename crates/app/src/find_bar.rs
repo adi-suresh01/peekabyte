@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSFocusRingType, NSFont, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
-use wisp_core::theme::theme;
+use peekabyte_core::theme::theme;
 
 use crate::render::color;
 use crate::sidebar::icon_button;
@@ -46,7 +46,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispFindBar"]
+    #[name = "PeekabyteFindBar"]
     #[ivars = State]
     pub struct FindBar;
 

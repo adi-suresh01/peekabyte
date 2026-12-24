@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>local.wisp</string>
+	<string>local.peekabyte</string>
 	<key>CFBundleName</key>
-	<string>Wisp</string>
+	<string>Peekabyte</string>
 	<key>CFBundleExecutable</key>
-	<string>wisp</string>
+	<string>peekabyte</string>
 	<key>CFBundleIconFile</key>
 	<string>icon</string>
 	<key>CFBundlePackageType</key>
@@ -61,6 +61,18 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.image</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
 			</array>
 		</dict>
 		<dict>

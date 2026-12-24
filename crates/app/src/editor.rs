@@ -17,10 +17,10 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject,
     NSObjectNSDelayedPerforming, NSPoint, NSRange, NSRect, NSSize, NSString, NSTimer, NSValue,
 };
-use wisp_core::files::Eol;
-use wisp_core::highlight::{TokenKind, highlight};
-use wisp_core::text::{Edit, byte_offset, indent_unit, utf16_len};
-use wisp_core::theme::theme;
+use peekabyte_core::files::Eol;
+use peekabyte_core::highlight::{TokenKind, highlight};
+use peekabyte_core::text::{Edit, byte_offset, indent_unit, utf16_len};
+use peekabyte_core::theme::theme;
 
 use crate::gutter::Gutter;
 use crate::layout::TextLayout;
@@ -78,7 +78,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSTextView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispEditor"]
+    #[name = "PeekabyteEditor"]
     #[ivars = State]
     pub struct EditorView;
 

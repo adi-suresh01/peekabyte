@@ -14,18 +14,18 @@ use std::time::{Duration, Instant};
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use wisp_core::doc::Document;
-use wisp_core::drawing::{Drawing, Source};
-use wisp_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
-use wisp_core::highlight::lang_for_path;
-use wisp_core::kind::{FileKind, Target, classify, resolve_link};
-use wisp_core::markdown;
-use wisp_core::recovery::Recovered;
-use wisp_core::refs;
-use wisp_core::session::{TabState, WindowState};
-use wisp_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
-use wisp_core::text::TextBuffer;
-use wisp_core::theme::{is_light, theme};
+use peekabyte_core::doc::Document;
+use peekabyte_core::drawing::{Drawing, Source};
+use peekabyte_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
+use peekabyte_core::highlight::lang_for_path;
+use peekabyte_core::kind::{FileKind, Target, classify, resolve_link};
+use peekabyte_core::markdown;
+use peekabyte_core::recovery::Recovered;
+use peekabyte_core::refs;
+use peekabyte_core::session::{TabState, WindowState};
+use peekabyte_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
+use peekabyte_core::text::TextBuffer;
+use peekabyte_core::theme::{is_light, theme};
 #[cfg(feature = "drive")]
 use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
@@ -121,7 +121,7 @@ impl Window {
         };
         // Rust owns the window, so closing it must not release it a second time.
         unsafe { ns.setReleasedWhenClosed(false) };
-        ns.setTitle(&NSString::from_str("Wisp"));
+        ns.setTitle(&NSString::from_str("Peekabyte"));
         // The app brings its windows back itself.
         ns.setRestorable(false);
         // Left alone, macOS may draw with 16 bits per color channel, which
@@ -135,7 +135,7 @@ impl Window {
         let hide = icon_button(mtm, ns_string!("sidebar.left"), ns_string!("Show or Hide Sidebar (\u{2318}B)"), sel!(toggleFileList:));
         let memory = label(mtm, "", NSFont::monospacedDigitSystemFontOfSize_weight(11.0, 0.0));
         memory.setAlignment(NSTextAlignment::Right);
-        memory.setToolTip(Some(ns_string!("Memory that Wisp takes now, as Activity Monitor shows it")));
+        memory.setToolTip(Some(ns_string!("Memory that Peekabyte takes now, as Activity Monitor shows it")));
         let (number, button) = (64.0, 32.0);
         memory.setFrame(NSRect::new(NSPoint::new(0.0, 4.0), NSSize::new(number, 14.0)));
         hide.setFrame(NSRect::new(NSPoint::new(number + 6.0, 0.0), NSSize::new(button, 22.0)));
@@ -558,7 +558,7 @@ impl Window {
             }
             Err(_) => return self.notify(&format!("Not found: {}", path.display()), None),
             Ok(FileKind::External) => return self.open_outside(&file_url(&real_path(path))),
-            Ok(FileKind::Blocked) => return self.notify("Wisp can't show this file", Some(path)),
+            Ok(FileKind::Blocked) => return self.notify("Peekabyte can't show this file", Some(path)),
             Ok(FileKind::Markdown | FileKind::Image | FileKind::Pdf | FileKind::Text) => {}
         }
         self.toast.hide();
@@ -892,7 +892,7 @@ impl Window {
             Ok(FileKind::Pdf) => return self.show_pdf(&path),
             Ok(kind @ (FileKind::Markdown | FileKind::Text)) => kind,
             Ok(_) if is_open => FileKind::Text,
-            Ok(_) => return self.show_markdown(&path, &Document::message("Wisp can't show this file.")),
+            Ok(_) => return self.show_markdown(&path, &Document::message("Peekabyte can't show this file.")),
             Err(_) => return self.show_markdown(&path, &Document::message("This file can't be read.")),
         };
         let is_raw = kind == FileKind::Text || mode == Mode::Raw;
@@ -1058,7 +1058,7 @@ impl Window {
                 }
                 *self.pdf.borrow_mut() = Some(view);
             }
-            Err(Refusal::Locked) => self.show_markdown(path, &Document::message("This PDF needs a password. Wisp can't open it.")),
+            Err(Refusal::Locked) => self.show_markdown(path, &Document::message("This PDF needs a password. Peekabyte can't open it.")),
             Err(Refusal::Damaged) => self.show_markdown(path, &Document::message("This PDF can't be read.")),
         }
     }

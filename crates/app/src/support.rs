@@ -10,7 +10,7 @@ use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSApplication;
-use wisp_core::recovery::{Recovered, RecoveryStore};
+use peekabyte_core::recovery::{Recovered, RecoveryStore};
 
 use crate::AppDelegate;
 
@@ -26,11 +26,11 @@ fn support() -> Option<&'static Support> {
         .get_or_init(|| {
             // Test runs never touch the folder of the installed app.
             #[cfg(feature = "drive")]
-            let dir = std::env::var_os("WISP_SUPPORT_DIR").map(PathBuf::from)?;
+            let dir = std::env::var_os("PEEKABYTE_SUPPORT_DIR").map(PathBuf::from)?;
             #[cfg(not(feature = "drive"))]
-            let dir = std::env::home_dir()?.join("Library/Application Support/Wisp");
+            let dir = std::env::home_dir()?.join("Library/Application Support/Peekabyte");
             let copies = RecoveryStore::new(dir.join("unsaved"));
-            Some(Support { dir, copies, queue: DispatchQueue::new("wisp.support", None) })
+            Some(Support { dir, copies, queue: DispatchQueue::new("peekabyte.support", None) })
         })
         .as_ref()
 }

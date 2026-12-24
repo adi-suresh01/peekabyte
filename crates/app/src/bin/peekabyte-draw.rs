@@ -6,9 +6,9 @@
 use std::io::{Read, Write};
 
 use mermaid_svg::Theme;
-use wisp_core::doc::Formula;
-use wisp_core::drawing::{Color, Drawing, Request, Shape, Source, read};
-use wisp_core::theme::{DARK_MODERN, LIGHT_MODERN, Rgba};
+use peekabyte_core::doc::Formula;
+use peekabyte_core::drawing::{Color, Drawing, Request, Shape, Source, read};
+use peekabyte_core::theme::{DARK_MODERN, LIGHT_MODERN, Rgba};
 
 /// Seconds that one drawing may take.
 const PATIENCE: u32 = 2;

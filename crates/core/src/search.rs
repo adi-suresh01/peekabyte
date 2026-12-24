@@ -198,7 +198,7 @@ mod tests {
     impl Folder {
         fn new(files: &[(&str, &[u8])]) -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
-            let name = format!("wisp-search-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let name = format!("peekabyte-search-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
             let dir = std::env::temp_dir().join(name);
             for (path, bytes) in files {
                 fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();

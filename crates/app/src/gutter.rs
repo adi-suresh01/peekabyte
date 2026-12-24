@@ -9,8 +9,8 @@ use objc2_app_kit::{
     NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSRectFill, NSStringDrawing, NSTextView, NSView,
 };
 use objc2_foundation::{NSAttributedStringKey, NSCopying, NSDictionary, NSMutableDictionary, NSPoint, NSRect, NSSize, NSString};
-use wisp_core::lines::Lines;
-use wisp_core::theme::{Rgba, theme};
+use peekabyte_core::lines::Lines;
+use peekabyte_core::theme::{Rgba, theme};
 
 use crate::render::color;
 
@@ -30,7 +30,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispGutter"]
+    #[name = "PeekabyteGutter"]
     #[ivars = State]
     pub struct Gutter;
 

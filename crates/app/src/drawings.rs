@@ -25,8 +25,8 @@ use objc2_core_graphics::{
     CGLineJoin, CGPathDrawingMode, kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSIntersectionRect, NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString};
-use wisp_core::drawing::{Anchor, Color, Drawing, Label, Look, Request, Shape, Source, Step};
-use wisp_core::theme::is_light;
+use peekabyte_core::drawing::{Anchor, Color, Drawing, Label, Look, Request, Shape, Source, Step};
+use peekabyte_core::theme::is_light;
 
 use crate::images::draw_pixels;
 
@@ -177,7 +177,7 @@ fn draw(sources: Vec<Source>, is_light: bool) -> Vec<(Source, Option<Drawing>)> 
 
 /// Adds the answers that came. `None` if the helper can't be started.
 fn ask(request: &Request, drawn: &mut Vec<Option<Drawing>>) -> Option<()> {
-    let helper = std::env::current_exe().ok()?.with_file_name("wisp-draw");
+    let helper = std::env::current_exe().ok()?.with_file_name("peekabyte-draw");
     let mut child = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // It reads all of this before it answers. If it does not, the answers end.
     let _ = child.stdin.take()?.write_all(&serde_json::to_vec(request).ok()?);
@@ -204,7 +204,7 @@ define_class!(
     /// A diagram or a formula, no wider than the space it is in.
     #[unsafe(super(NSTextAttachmentCell))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispDrawingCell"]
+    #[name = "PeekabyteDrawingCell"]
     #[ivars = CellState]
     pub struct DrawingCell;
 
@@ -466,7 +466,7 @@ mod tests {
             let id: u16 = name.rsplit_once("-g").unwrap().1.parse().unwrap();
             let outline = rest.split_once("d=\"").unwrap().1.split_once('"').unwrap().0;
             // As large as the letter in the font, give or take what curves bend out.
-            let mut own = wisp_core::drawing::read(&format!("<svg viewBox=\"0 0 9 9\"><path d=\"{outline}\"/></svg>")).unwrap();
+            let mut own = peekabyte_core::drawing::read(&format!("<svg viewBox=\"0 0 9 9\"><path d=\"{outline}\"/></svg>")).unwrap();
             own.trim(0.0);
             let mut area = NSRect::ZERO;
             assert!(unsafe { CGFont::glyph_b_boxes(Some(&font), (&id).into(), 1, (&mut area).into()) });

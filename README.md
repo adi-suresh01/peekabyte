@@ -1,13 +1,12 @@
-# Wisp
+# Peekabyte
 
-A small markdown viewer for macOS that looks and feels like VS Code's preview,
-in about 40 MB of memory instead of 1.3 GB. Written in Rust with macOS's own
-views: no browser inside, no background processes.
+A tiny file viewer for macOS that looks and feels like VS Code, in about 40 MB of
+memory instead of 1.3 GB. Markdown with diagrams and formulas, PDFs, images and code.
+Written in Rust with macOS's own views: no browser inside, no background processes.
 
-![A markdown file open in Wisp](docs/screenshots/wisp.png)
+![A markdown file open in Peekabyte](docs/screenshots/peekabyte.png)
 
-It shows markdown, PDFs, images and text files in tabs next to a folder sidebar,
-and edits text. Everything else opens in its usual app. Programs and scripts are
+Files open in tabs next to a folder sidebar, and text can be edited. Everything else opens in its usual app. Programs and scripts are
 never run.
 
 ## Install
@@ -18,7 +17,7 @@ Needs macOS 14 or later and [Rust](https://rustup.rs).
 scripts/install.sh
 ```
 
-This puts `Wisp.app` in `~/Applications` and the `md` command in
+This puts `Peekabyte.app` in `~/Applications` and the `md` command in
 `~/.local/bin`. Run it again to update.
 
 ```sh
@@ -28,7 +27,7 @@ md              # bring back what was open last
 ```
 
 To open markdown files with a double click, choose Get Info on one in Finder,
-pick Wisp under "Open with", and click "Change All". The app never makes itself
+pick Peekabyte under "Open with", and click "Change All". The app never makes itself
 the default.
 
 ## Shortcuts
@@ -73,7 +72,7 @@ Cmd+A for everything. Cmd+C copies, Cmd+F finds, and links can be clicked.
 - Nothing is saved until you press Cmd+S. A save either finishes or leaves the
   old file as it was.
 - Unsaved edits survive a crash or power loss. Copies are kept in
-  `~/Library/Application Support/Wisp` until you save or give up the edits.
+  `~/Library/Application Support/Peekabyte` until you save or give up the edits.
 - If another program changes an open file, the page updates by itself. If you
   have unsaved edits, they stay, and saving asks first.
 - The network is used only for images that a markdown file loads over https.
@@ -86,7 +85,7 @@ Every color is in `crates/core/src/theme.rs`. Change it there and run
 ## Development
 
 ```sh
-cargo test --workspace --features wisp/drive   # all tests; drives the real app
+cargo test --workspace --features peekabyte/drive   # all tests; drives the real app
 scripts/measure.sh one ten churn image           # memory, fails over its limits
 scripts/measure.sh speed                         # launch and opening times
 ```

@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn a_session_comes_back_and_a_damaged_one_is_empty() {
-        let dir = std::env::temp_dir().join(format!("wisp-session-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("peekabyte-session-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Session::load(&dir), Session::default());
         let tab = TabState { path: "/x/a.md".into(), temporary: true, raw: true, anchor: 7 };

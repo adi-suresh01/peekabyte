@@ -1,4 +1,4 @@
-//! Wisp: a lightweight markdown viewer for macOS.
+//! Peekabyte: a lightweight markdown viewer for macOS.
 
 mod alert;
 mod decode;
@@ -52,9 +52,9 @@ use objc2_foundation::NSUserDefaults;
 use objc2_foundation::{
     NSArray, NSDate, NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSTimer, NSURL, ns_string,
 };
-use wisp_core::kind::window_for;
-use wisp_core::session::{Session, WindowState};
-use wisp_core::theme::{Appearance, set_light};
+use peekabyte_core::kind::window_for;
+use peekabyte_core::session::{Session, WindowState};
+use peekabyte_core::theme::{Appearance, set_light};
 
 use window::Window;
 
@@ -77,7 +77,7 @@ pub struct AppState {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispAppDelegate"]
+    #[name = "PeekabyteAppDelegate"]
     #[ivars = AppState]
     pub struct AppDelegate;
 

@@ -9,7 +9,7 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::CGPDFDocument;
 use objc2_foundation::{NSObjectNSDelayedPerforming, NSPoint, NSRect, NSString, ns_string};
-use wisp_core::page_text::cut;
+use peekabyte_core::page_text::cut;
 
 use super::{PdfEvent, PdfPages, Spot};
 use crate::pdf_text::Link;

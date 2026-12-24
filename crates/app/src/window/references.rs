@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, MainThreadBound};
 use objc2::{MainThreadMarker, MainThreadOnly};
-use wisp_core::refs::{Outcome, Project};
+use peekabyte_core::refs::{Outcome, Project};
 
 use super::Window;
 use crate::md_view::Named;

@@ -8,7 +8,7 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
 use objc2_foundation::{NSPoint, NSRect};
 use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction};
-use wisp_core::theme::{PAPER_MATCH, PAPER_OTHERS, PAPER_SELECTION, Rgba};
+use peekabyte_core::theme::{PAPER_MATCH, PAPER_OTHERS, PAPER_SELECTION, Rgba};
 
 /// What can be marked, from the bottom up.
 #[derive(Clone, Copy)]

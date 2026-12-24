@@ -15,9 +15,9 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
 use objc2_image_io::CGAnimateImageAtURLWithBlock;
-use wisp_core::drawing::Drawing;
-use wisp_core::kind::ImageSource;
-use wisp_core::theme::theme;
+use peekabyte_core::drawing::Drawing;
+use peekabyte_core::kind::ImageSource;
+use peekabyte_core::theme::theme;
 
 use crate::decode::{cf_url, file_url};
 use crate::drawings::draw_in;
@@ -46,7 +46,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispImage"]
+    #[name = "PeekabyteImage"]
     #[ivars = State]
     pub struct ImageView;
 

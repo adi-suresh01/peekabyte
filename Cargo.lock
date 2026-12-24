@@ -428,6 +428,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "peekabyte"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "libc",
+ "mathra",
+ "mermaid-svg",
+ "notify",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-foundation",
+ "objc2-image-io",
+ "objc2-io-surface",
+ "objc2-quartz-core",
+ "peekabyte-core",
+ "serde_json",
+]
+
+[[package]]
+name = "peekabyte-core"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "libc",
+ "memchr",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -618,41 +653,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
-]
-
-[[package]]
-name = "wisp"
-version = "0.1.0"
-dependencies = [
- "block2",
- "dispatch2",
- "libc",
- "mathra",
- "mermaid-svg",
- "notify",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-text",
- "objc2-foundation",
- "objc2-image-io",
- "objc2-io-surface",
- "objc2-quartz-core",
- "serde_json",
- "wisp-core",
-]
-
-[[package]]
-name = "wisp-core"
-version = "0.1.0"
-dependencies = [
- "ignore",
- "libc",
- "memchr",
- "pulldown-cmark",
- "serde",
- "serde_json",
 ]
 
 [[package]]

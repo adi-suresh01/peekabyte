@@ -137,7 +137,7 @@ pub fn save(path: &Path, text: &str, bom: bool) -> io::Result<FileStamp> {
 
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = place.file_name().unwrap_or_default().to_string_lossy();
-    let draft = dir.join(format!(".{name}.wisp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let draft = dir.join(format!(".{name}.peekabyte-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let start = if bom { BOM } else { "" };
     let written = write_draft(&draft, &[start, text], target.as_deref()).and_then(|()| fs::rename(&draft, &place));
     if let Err(error) = written {
@@ -219,7 +219,7 @@ mod tests {
     impl Dir {
         fn new() -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
-            let name = format!("wisp-files-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let name = format!("peekabyte-files-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
             let dir = std::env::temp_dir().join(name);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)

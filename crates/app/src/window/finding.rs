@@ -6,8 +6,8 @@ use objc2::{MainThreadOnly, Message};
 use objc2::rc::Retained;
 use objc2_app_kit::NSTextView;
 use objc2_foundation::NSRange;
-use wisp_core::find::{Finder, in_utf16};
-use wisp_core::lines::Lines;
+use peekabyte_core::find::{Finder, in_utf16};
+use peekabyte_core::lines::Lines;
 
 use super::Window;
 use crate::find_bar::{FindBar, FindEvent};

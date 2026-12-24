@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use objc2::rc::Weak;
 use objc2::{DefinedClass, MainThreadOnly};
 use objc2_foundation::{NSPoint, NSRect};
-use wisp_core::find::{Finder, in_utf16};
-use wisp_core::page_text::Found;
+use peekabyte_core::find::{Finder, in_utf16};
+use peekabyte_core::page_text::Found;
 
 use super::{PdfEvent, PdfPages, Spot};
 use crate::memory::release_soon;

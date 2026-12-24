@@ -14,13 +14,13 @@ const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
 pub fn install(mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
     let menus = [
-        ("Wisp", vec![
-            item(mtm, "About Wisp", sel!(orderFrontStandardAboutPanel:), "", COMMAND),
+        ("Peekabyte", vec![
+            item(mtm, "About Peekabyte", sel!(orderFrontStandardAboutPanel:), "", COMMAND),
             separator(mtm),
-            item(mtm, "Hide Wisp", sel!(hide:), "h", COMMAND),
+            item(mtm, "Hide Peekabyte", sel!(hide:), "h", COMMAND),
             item(mtm, "Hide Others", sel!(hideOtherApplications:), "h", COMMAND | OPTION),
             separator(mtm),
-            item(mtm, "Quit Wisp", sel!(terminate:), "q", COMMAND),
+            item(mtm, "Quit Peekabyte", sel!(terminate:), "q", COMMAND),
         ]),
         ("File", vec![
             item(mtm, "Open\u{2026}", sel!(openFolder:), "o", COMMAND),

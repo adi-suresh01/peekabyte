@@ -13,7 +13,7 @@ pub enum FileKind {
     Text,
     /// Opens in its default app.
     External,
-    /// Not shown and not opened: a program, or a format Wisp does not know.
+    /// Not shown and not opened: a program, or a format Peekabyte does not know.
     Blocked,
 }
 

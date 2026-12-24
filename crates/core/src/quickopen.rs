@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn skips_ignored_and_heavy_folders() {
-        let dir = std::env::temp_dir().join(format!("wisp-quickopen-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("peekabyte-quickopen-{}", std::process::id()));
         for (path, text) in [("a.md", ""), ("node_modules/x.md", ""), ("target/y.md", ""), (".git/z", ""), (".gitignore", "skip/"), ("skip/s.md", ""), ("d/e/f.md", "")] {
             let path = dir.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();

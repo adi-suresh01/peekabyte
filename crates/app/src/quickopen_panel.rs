@@ -14,8 +14,8 @@ use objc2_app_kit::{
     NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, ns_string};
-use wisp_core::quickopen::{list_files, rank};
-use wisp_core::theme::theme;
+use peekabyte_core::quickopen::{list_files, rank};
+use peekabyte_core::theme::theme;
 
 use crate::render::color;
 use crate::tabbar::draw_text;
@@ -46,7 +46,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispQuickOpen"]
+    #[name = "PeekabyteQuickOpen"]
     #[ivars = State]
     pub struct QuickOpen;
 

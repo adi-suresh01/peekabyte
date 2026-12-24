@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
-use wisp_core::tabs::Mode;
+use peekabyte_core::tabs::Mode;
 
 use super::Window;
 use crate::search_pane::{SearchEvent, SearchPane};

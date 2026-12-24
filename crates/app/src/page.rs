@@ -23,7 +23,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSTextView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispPage"]
+    #[name = "PeekabytePage"]
     #[ivars = State]
     pub struct PageView;
 

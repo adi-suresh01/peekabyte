@@ -10,8 +10,8 @@ use objc2_app_kit::{
     NSRectClip, NSRectFill, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
-use wisp_core::tabs::TabId;
-use wisp_core::theme::{Rgba, theme};
+use peekabyte_core::tabs::TabId;
+use peekabyte_core::theme::{Rgba, theme};
 
 use crate::render::color;
 
@@ -58,7 +58,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispTabBar"]
+    #[name = "PeekabyteTabBar"]
     #[ivars = State]
     pub struct TabBar;
 

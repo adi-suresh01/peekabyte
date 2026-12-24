@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSTextBlockValueType, NSView,
 };
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSRectEdge, NSSize};
-use wisp_core::theme::Rgba;
+use peekabyte_core::theme::Rgba;
 
 use crate::render::color;
 
@@ -28,7 +28,7 @@ pub struct BoxLook {
 
 define_class!(
     #[unsafe(super(NSTextBlock))]
-    #[name = "WispTextBox"]
+    #[name = "PeekabyteTextBox"]
     #[ivars = BoxLook]
     pub struct TextBox;
 

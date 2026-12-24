@@ -17,7 +17,7 @@ use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_core_foundation::CGAffineTransform;
 use objc2_core_graphics::{CGAffineTransformInvert, CGPDFBox, CGPDFPage, CGPointApplyAffineTransform, CGRectApplyAffineTransform};
 use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL};
-use wisp_core::page_text::{Area, PageText};
+use peekabyte_core::page_text::{Area, PageText};
 
 use crate::decode::file_url;
 

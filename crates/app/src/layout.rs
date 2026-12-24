@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_app_kit::{NSBezierPath, NSColor, NSLayoutManager};
 use objc2_foundation::{NSNotFound, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize};
-use wisp_core::theme::theme;
+use peekabyte_core::theme::theme;
 
 use crate::render::color;
 
@@ -25,7 +25,7 @@ pub struct Marks {
 
 define_class!(
     #[unsafe(super(NSLayoutManager))]
-    #[name = "WispLayout"]
+    #[name = "PeekabyteLayout"]
     #[ivars = Marks]
     pub struct TextLayout;
 

@@ -17,8 +17,8 @@ use objc2_app_kit::{
     NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSIndexSet, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
-use wisp_core::search::{FileMatches, search};
-use wisp_core::theme::theme;
+use peekabyte_core::search::{FileMatches, search};
+use peekabyte_core::theme::theme;
 
 use crate::render::color;
 use crate::sidebar::{Row, icon_button, label};
@@ -68,7 +68,7 @@ pub struct State {
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispSearch"]
+    #[name = "PeekabyteSearch"]
     #[ivars = State]
     pub struct SearchPane;
 
@@ -160,7 +160,7 @@ define_class!(
     /// Draws one row, a file or a match.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispResult"]
+    #[name = "PeekabyteResult"]
     #[ivars = CellState]
     struct ResultCell;
 

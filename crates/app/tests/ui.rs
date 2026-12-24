@@ -1,6 +1,6 @@
 //! Runs the real app through its test driver and checks what it shows.
 //!
-//! `cargo test -p wisp --features drive`
+//! `cargo test -p peekabyte --features drive`
 #![cfg(feature = "drive")]
 
 use std::os::unix::fs::PermissionsExt;
@@ -18,7 +18,7 @@ struct Folder(PathBuf, bool);
 impl Folder {
     fn new(files: &[(&str, &str)]) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!("wisp-ui-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = format!("peekabyte-ui-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let dir = std::env::temp_dir().canonicalize().unwrap().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         for (path, text) in files {
@@ -76,12 +76,12 @@ impl Folder {
         if !self.1 {
             let _ = std::fs::remove_dir_all(self.own("support"));
         }
-        let mut app = Command::new(env!("CARGO_BIN_EXE_wisp"))
+        let mut app = Command::new(env!("CARGO_BIN_EXE_peekabyte"))
             .current_dir(&self.0)
             // Always, because saving the session also happens while people work.
-            .env("WISP_SUPPORT_DIR", self.own("support"))
-            .env("WISP_DRIVE", &commands)
-            .env("WISP_TRASH", self.own("trash"))
+            .env("PEEKABYTE_SUPPORT_DIR", self.own("support"))
+            .env("PEEKABYTE_DRIVE", &commands)
+            .env("PEEKABYTE_TRASH", self.own("trash"))
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
@@ -434,7 +434,7 @@ fn links_never_run_programs() {
     assert!(script["text"].as_str().unwrap().contains("touch ran"), "shown as text: {script}");
     for n in [1, 2] {
         let s = click(n);
-        assert_eq!(s["notice"], "Wisp can't show this file", "{s}");
+        assert_eq!(s["notice"], "Peekabyte can't show this file", "{s}");
         assert_eq!((s["tabs"].as_array().unwrap().len(), s["opened_outside"].as_array().unwrap().len()), (1, 0));
     }
     let gone = click(3);
@@ -985,7 +985,7 @@ fn edits_are_never_dropped_silently() {
 fn text_that_turns_into_something_else_is_no_longer_editable() {
     let folder = Folder::new(&[("a.txt", "old"), ("new", "\0\0\0")]);
     let s = folder.drive("open a.txt\ncopy-over new a.txt\nwait 500");
-    assert_eq!(s["text"].as_str().map(str::trim), Some("Wisp can't show this file."));
+    assert_eq!(s["text"].as_str().map(str::trim), Some("Peekabyte can't show this file."));
 }
 
 #[test]
@@ -1007,7 +1007,7 @@ fn a_document_that_leads_to_something_else_is_not_opened() {
     }
     let click = |n: usize| folder.drive(&format!("open a.md\nclick-link {n}"));
     let s = click(0);
-    assert_eq!((s["notice"].as_str(), s["opened_outside"].as_array().unwrap().len()), (Some("Wisp can't show this file"), 0));
+    assert_eq!((s["notice"].as_str(), s["opened_outside"].as_array().unwrap().len()), (Some("Peekabyte can't show this file"), 0));
     // macOS is given the file itself, never a link to it.
     for n in [1, 2] {
         assert!(click(n)["opened_outside"][0].as_str().unwrap().ends_with("/real.docx"));
@@ -1485,7 +1485,7 @@ fn a_pdf_that_cant_be_shown_says_why() {
     let text = |file: &str| folder.drive(&format!("open ok.pdf\nopen {file}"))["text"].as_str().unwrap().trim().to_owned();
     assert_eq!(text("broken.pdf"), "This PDF can't be read.");
     assert_eq!(text("empty.pdf"), "This PDF can't be read.");
-    assert_eq!(text("locked.pdf"), "This PDF needs a password. Wisp can't open it.");
+    assert_eq!(text("locked.pdf"), "This PDF needs a password. Peekabyte can't open it.");
     assert_eq!(folder.drive("open broken.pdf\nopen ok.pdf")["pdf"]["pages"], 1);
 }
 

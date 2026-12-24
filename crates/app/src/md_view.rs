@@ -12,8 +12,8 @@ use objc2_app_kit::{
     NSStrikethroughStyleAttributeName, NSTextContainer, NSTextStorage, NSToolTipAttributeName, NSView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
-use wisp_core::refs::Outcome;
-use wisp_core::theme::theme;
+use peekabyte_core::refs::Outcome;
+use peekabyte_core::theme::theme;
 
 use crate::drawings::Drawings;
 use crate::images::Images;

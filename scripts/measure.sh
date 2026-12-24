@@ -23,8 +23,8 @@ settle=10
 limit_one=60
 limit_growth=10
 
-cargo build --quiet --release -p wisp --features drive
-app=$PWD/target/release/wisp
+cargo build --quiet --release -p peekabyte --features drive
+app=$PWD/target/release/peekabyte
 tmp=$(mktemp -d)
 trap 'kill $(cat "$tmp"/*.pid 2>/dev/null) 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
@@ -36,7 +36,7 @@ start() {
   # shows the explorer, which is hidden unless the session says otherwise.
   mkdir "$tmp/$1.support"
   echo '{"windows": [{"frame": [100, 100, 1200, 800], "sidebar_visible": true, "sidebar_width": 260}]}' > "$tmp/$1.support/session.json"
-  WISP_SUPPORT_DIR="$tmp/$1.support" WISP_DRIVE="$tmp/$1.drive" "$app" 2> "$tmp/$1.err" &
+  PEEKABYTE_SUPPORT_DIR="$tmp/$1.support" PEEKABYTE_DRIVE="$tmp/$1.drive" "$app" 2> "$tmp/$1.err" &
   echo $! > "$tmp/$1.pid"
 }
 

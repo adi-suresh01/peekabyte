@@ -1,15 +1,15 @@
 //! Parses and colors every markdown file under a folder, and reports crashes and slow files.
 //! Only reads.
 //!
-//! `cargo run --profile corpus -p wisp-core --example corpus -- ~/Desktop`
+//! `cargo run --profile corpus -p peekabyte-core --example corpus -- ~/Desktop`
 
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use wisp_core::doc::{Block, BlockKind};
-use wisp_core::highlight::highlight;
-use wisp_core::markdown::parse;
+use peekabyte_core::doc::{Block, BlockKind};
+use peekabyte_core::highlight::highlight;
+use peekabyte_core::markdown::parse;
 
 const SKIP: [&str; 4] = [".git", "node_modules", "target", ".venv"];
 

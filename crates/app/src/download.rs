@@ -69,7 +69,7 @@ fn is_https(url: &NSURL) -> bool {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "WispDownloads"]
+    #[name = "PeekabyteDownloads"]
     #[ivars = MainThreadBound<State>]
     struct Receiver;
 

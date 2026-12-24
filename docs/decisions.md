@@ -1,7 +1,7 @@
 # Decisions and known gaps
 
 Choices made while building version 1 that the design left open, and what each
-costs. Where nothing is said about VS Code, Wisp does the same.
+costs. Where nothing is said about VS Code, Peekabyte does the same.
 
 ## Different from VS Code
 
@@ -78,7 +78,7 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 ## Drawings
 
 - Mermaid is laid out by the `mermaid-svg` library in a program of its own,
-  `wisp-draw`, which runs for a few milliseconds. Its memory is never the app's, and a
+  `peekabyte-draw`, which runs for a few milliseconds. Its memory is never the app's, and a
   diagram that makes it crash or hang is shown as text while the others are drawn. Each
   gets 2 seconds.
 - A page waits 120 ms for its diagrams. After that it is shown without them, and they

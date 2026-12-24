@@ -1,4 +1,4 @@
-//! Everything in Wisp that is not user interface.
+//! Everything in Peekabyte that is not user interface.
 
 pub mod doc;
 pub mod drawing;

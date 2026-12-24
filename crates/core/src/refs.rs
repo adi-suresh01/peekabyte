@@ -244,7 +244,7 @@ mod tests {
         fn new(files: &[&str]) -> Self {
             use std::sync::atomic::{AtomicU32, Ordering};
             static NEXT: AtomicU32 = AtomicU32::new(0);
-            let name = format!("wisp-refs-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let name = format!("peekabyte-refs-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
             let dir = std::env::temp_dir().canonicalize().unwrap().join(name);
             for file in files {
                 std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();

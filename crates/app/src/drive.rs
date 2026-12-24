@@ -1,4 +1,4 @@
-//! Test driver: runs commands from the file named by `WISP_DRIVE`, one per
+//! Test driver: runs commands from the file named by `PEEKABYTE_DRIVE`, one per
 //! line, on the main thread. Only built with the `drive` feature.
 
 use std::cell::{Cell, RefCell};
@@ -15,7 +15,7 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_quartz_core::CALayer;
 use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRange, NSTimer};
-use wisp_core::theme::{Appearance, PAPER_SELECTION, Rgba, theme};
+use peekabyte_core::theme::{Appearance, PAPER_SELECTION, Rgba, theme};
 
 use crate::AppDelegate;
 use crate::image_view::ImageView;
@@ -39,8 +39,8 @@ pub struct Driver {
 }
 
 pub fn start(app: &AppDelegate) {
-    let Some(script) = std::env::var_os("WISP_DRIVE") else { return };
-    let script = std::fs::read_to_string(&script).expect("WISP_DRIVE names a readable file");
+    let Some(script) = std::env::var_os("PEEKABYTE_DRIVE") else { return };
+    let script = std::fs::read_to_string(&script).expect("PEEKABYTE_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
     *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, steps: Vec::new(), color_at: None });
     ANSWERS.set(Some(VecDeque::new()));

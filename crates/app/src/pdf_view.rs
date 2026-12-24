@@ -28,9 +28,9 @@ use objc2_core_graphics::{
     CGContext, CGPDFArray, CGPDFBox, CGPDFDictionary, CGPDFDictionaryRef, CGPDFDocument, CGPDFPage,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSURL};
-use wisp_core::page_text::{Area, PageText};
-use wisp_core::pages::Pages;
-use wisp_core::theme::{Rgba, is_light, theme};
+use peekabyte_core::page_text::{Area, PageText};
+use peekabyte_core::pages::Pages;
+use peekabyte_core::theme::{Rgba, is_light, theme};
 
 use crate::decode::file_url;
 use crate::memory::{footprint, release_soon};
@@ -113,7 +113,7 @@ define_class!(
     /// its own.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispPdf"]
+    #[name = "PeekabytePdf"]
     #[ivars = State]
     pub struct PdfPages;
 
@@ -248,7 +248,7 @@ define_class!(
     /// Shows the picture of the part that can be seen.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "WispPdfCanvas"]
+    #[name = "PeekabytePdfCanvas"]
     struct Canvas;
 
     impl Canvas {

@@ -21,12 +21,12 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString, ns_string,
 };
-use wisp_core::doc::{Align, Block, BlockKind, Cell, Document, Formula, ImageRef, ListItem, Span, Style, is_diagram, is_math};
-use wisp_core::drawing::{Drawing, Source};
-use wisp_core::highlight::{TokenKind, highlight};
-use wisp_core::kind::{Target, resolve_image, resolve_link};
-use wisp_core::refs::{Reference, parse as parse_reference};
-use wisp_core::theme::{Rgba, theme};
+use peekabyte_core::doc::{Align, Block, BlockKind, Cell, Document, Formula, ImageRef, ListItem, Span, Style, is_diagram, is_math};
+use peekabyte_core::drawing::{Drawing, Source};
+use peekabyte_core::highlight::{TokenKind, highlight};
+use peekabyte_core::kind::{Target, resolve_image, resolve_link};
+use peekabyte_core::refs::{Reference, parse as parse_reference};
+use peekabyte_core::theme::{Rgba, theme};
 
 use crate::drawings::Drawings;
 use crate::images::{Images, attachment};
@@ -48,16 +48,16 @@ const BULLETS: [&str; 3] = ["\u{2022}", "\u{25e6}", "\u{25aa}"];
 /// Starts the line of a list item, before the tab, marker and second tab.
 pub const MARKER_START: &str = "\u{200b}\t";
 /// Attribute on the line break that ends a table cell with another to its right.
-pub const CELL_END: &str = "WispCellEnd";
+pub const CELL_END: &str = "PeekabyteCellEnd";
 /// Attribute on a diagram or a formula, holding the text it was made from.
-pub const SOURCE: &str = "WispSource";
+pub const SOURCE: &str = "PeekabyteSource";
 /// Links to a file that the document names in code start with this, followed by
 /// the lines, as in `4-9`, a colon and the path.
-pub const FILE_LINK: &str = "wisp-file:";
+pub const FILE_LINK: &str = "peekabyte-file:";
 /// Clicks on a diagram lead to this, followed by its text.
-pub const DIAGRAM_LINK: &str = "wisp-diagram:";
+pub const DIAGRAM_LINK: &str = "peekabyte-diagram:";
 /// Links that open and close a section start with this.
-pub const DETAILS_LINK: &str = "wisp-details:";
+pub const DETAILS_LINK: &str = "peekabyte-details:";
 
 pub struct RenderOptions<'a> {
     pub zoom: f64,
@@ -883,7 +883,7 @@ fn ns_weight(weight: Weight) -> NSFontWeight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wisp_core::markdown::parse;
+    use peekabyte_core::markdown::parse;
 
     #[test]
     fn overhang_follows_the_first_and_last_nested_box() {

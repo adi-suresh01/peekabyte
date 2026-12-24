@@ -8,7 +8,7 @@ use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSBox, NSBoxType, NSButton, NSFont, NSLineBreakMode, NSTextField, NSTitlePosition, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string};
-use wisp_core::theme::theme;
+use peekabyte_core::theme::theme;
 
 use crate::render::color;
 
