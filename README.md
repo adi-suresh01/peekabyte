@@ -94,7 +94,8 @@ scripts/measure.sh speed                         # launch and opening times
 
 `crates/core` holds everything that is not user interface, `crates/app` the macOS
 views. The `drive` feature adds a test driver and is not in the installed app.
-[The measurements](docs/measurements.md) show what the choices achieved.
+[The decisions](docs/decisions.md) explain the choices, and
+[the measurements](docs/measurements.md) show what they achieved.
 
 ## Limits
 
