@@ -1,7 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <defs><linearGradient id="page" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b2b2b"/><stop offset="1" stop-color="#181818"/></linearGradient></defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#page)"/>
-  <rect x="103" y="103" width="818" height="818" rx="182" fill="none" stroke="#3c3c3c" stroke-width="6"/>
-  <path d="M250 660 V364 H326 L415 486 L504 364 H580 V660 H504 V478 L415 598 L326 478 V660 Z" fill="#ffffff"/>
-  <path d="M690 364 H766 V520 H838 L728 660 L618 520 H690 Z" fill="#4daafc"/>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22303a"/><stop offset="1" stop-color="#0d1419"/></linearGradient></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <g transform="rotate(-7 512 512)">
+    <path d="M360 226 H582 L724 368 V722 A58 58 0 0 1 608 722 A19 19 0 0 0 570 722 A58 58 0 0 1 454 722 A19 19 0 0 0 416 722 A58 58 0 0 1 300 722 V286 C300 253 327 226 360 226 Z" fill="#6ff0d6"/>
+    <path d="M582 226 L724 368 H630 C603 368 582 347 582 320 Z" fill="#2fb5a4"/>
+    <ellipse cx="434" cy="528" rx="40" ry="56" fill="#0f191f"/>
+    <ellipse cx="590" cy="528" rx="40" ry="56" fill="#0f191f"/>
+  </g>
 </svg>
