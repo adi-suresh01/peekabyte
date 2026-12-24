@@ -45,6 +45,14 @@ pub fn start(app: &AppDelegate) {
 thread_local! {
     /// Answers for the questions to come. `None` while no script is running.
     static ANSWERS: RefCell<Option<VecDeque<String>>> = const { RefCell::new(None) };
+    /// What will be picked the next time the app asks for a file or folder.
+    static PICK: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// The path a script picked, or nothing as if it had cancelled. `None` while no
+/// script is running.
+pub fn picked() -> Option<Option<PathBuf>> {
+    ANSWERS.with_borrow(Option::is_some).then(|| PICK.take())
 }
 
 /// The button a script chose. Without an answer, edits are given up, so that a
@@ -166,6 +174,8 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             std::fs::write(format!("{arg}.done"), format!("{count} files, slowest {} ms {}", slowest.0, slowest.1)).expect("can be written");
         }
         "open-path" => app.open_path(Path::new(arg)),
+        "pick" => PICK.set(Some(PathBuf::from(arg))),
+        "click-plus" => window.sidebar().click_plus(),
         "close-window" => window.close_window(),
         // Tells later whether the image on show is still in memory.
         "watch-image" => {

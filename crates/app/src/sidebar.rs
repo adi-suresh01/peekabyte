@@ -11,8 +11,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightSemibold,
-    NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuDelegate, NSMenuItem, NSOutlineView, NSOutlineViewDataSource,
+    NSAutoresizingMaskOptions, NSBezelStyle, NSButton, NSCellImagePosition, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightRegular, NSFontWeightSemibold,
+    NSImage, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSMenuDelegate, NSMenuItem, NSOutlineView, NSOutlineViewDataSource,
     NSOutlineViewDelegate, NSPasteboard, NSPasteboardTypeString, NSRectFill, NSScrollView, NSSplitView,
     NSSplitViewDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableViewColumnAutoresizingStyle,
     NSTableViewStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSWorkspace,
@@ -331,8 +331,11 @@ impl Sidebar {
         let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, WIDTH, height));
         let top = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin;
         let heading = label(mtm, "EXPLORER", NSFont::systemFontOfSize(11.0));
-        heading.setFrame(rect(20.0, height - 26.0, WIDTH - 24.0, 15.0));
+        heading.setFrame(rect(20.0, height - 26.0, WIDTH - 54.0, 15.0));
         heading.setAutoresizingMask(top);
+        let plus = plus_button(mtm);
+        plus.setFrame(rect(WIDTH - 30.0, height - 28.0, 22.0, 22.0));
+        plus.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
         let title = label(mtm, "", NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold }));
         title.setFrame(rect(20.0, height - HEADER + 4.0, WIDTH - 24.0, 15.0));
         title.setAutoresizingMask(top);
@@ -368,6 +371,7 @@ impl Sidebar {
         outline.sizeLastColumnToFit();
         view.addSubview(&scroll);
         view.addSubview(&heading);
+        view.addSubview(&plus);
         view.addSubview(&title);
         let state = self.ivars();
         let _ = (state.outline.set(outline), state.title.set(title), state.view.set(view));
@@ -695,6 +699,12 @@ impl Sidebar {
 
     /// Every row: two spaces for each level, then `>` or `v` for folders.
     #[cfg(feature = "drive")]
+    pub fn click_plus(&self) {
+        let button = self.view().subviews().iter().find_map(|v| v.downcast::<NSButton>().ok());
+        unsafe { button.expect("the sidebar has one button").performClick(None) };
+    }
+
+    #[cfg(feature = "drive")]
     pub fn rows(&self) -> Vec<String> {
         let outline = self.outline();
         let row = |i: isize| {
@@ -769,6 +779,25 @@ fn label(mtm: MainThreadMarker, text: &str, font: Retained<NSFont>) -> Retained<
     label.setTextColor(Some(&text_color));
     label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     label
+}
+
+/// Opens the picker for folders and files, like Cmd+O.
+fn plus_button(mtm: MainThreadMarker) -> Retained<NSButton> {
+    let name = ns_string!("Open Folder or File (\u{2318}O)");
+    // Without a target, the action goes to the app delegate.
+    let button = unsafe { NSButton::buttonWithTitle_target_action(name, None, Some(sel!(openFolder:)), mtm) };
+    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("plus"), Some(name)) {
+        button.setImage(Some(&image));
+        button.setImagePosition(NSCellImagePosition::ImageOnly);
+        let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(14.0, unsafe { NSFontWeightRegular });
+        button.setSymbolConfiguration(Some(&size));
+    }
+    button.setToolTip(Some(name));
+    button.setContentTintColor(Some(&color(DARK_MODERN.text)));
+    // A background only under the pointer, as VS Code has.
+    button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+    button.setShowsBorderOnlyWhileMouseInside(true);
+    button
 }
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {

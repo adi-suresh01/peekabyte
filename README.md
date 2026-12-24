@@ -38,7 +38,7 @@ the default.
 | Cmd+Shift+V | Switch between the page and its raw text |
 | Cmd+S | Save |
 | Cmd+P | Go to a file by a few letters of its name |
-| Cmd+O | Open a file or folder |
+| Cmd+O, or + in the sidebar | Open a file or folder |
 | Cmd+W, Cmd+Shift+T | Close a tab, bring it back |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
 | Cmd+F, Cmd+G | Find, find next |

@@ -38,7 +38,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSModalResponseOK, NSOpenPanel, NSWindow, NSWindowDelegate,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
@@ -143,13 +143,7 @@ define_class!(
 
         #[unsafe(method(openFolder:))]
         fn open_folder(&self, _: Option<&AnyObject>) {
-            let panel = NSOpenPanel::openPanel(self.mtm());
-            panel.setCanChooseDirectories(true);
-            panel.setCanChooseFiles(true);
-            if panel.runModal() != NSModalResponseOK {
-                return;
-            }
-            if let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())) {
+            if let Some(path) = alert::pick_path(self.mtm()) {
                 self.open_path(&path);
             }
         }

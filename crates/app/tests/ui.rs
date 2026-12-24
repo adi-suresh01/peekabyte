@@ -968,3 +968,21 @@ fn a_closed_window_stops_its_moving_image() {
     assert_eq!(folder.drive(open)["image_alive"], true);
     assert_eq!(folder.drive(&format!("{open}\nclose-window\nwait 300"))["image_alive"], false);
 }
+
+#[test]
+fn the_plus_button_opens_what_is_picked() {
+    let folder = Folder::new(&[("one/a.md", "a"), ("two/b.md", "b")]);
+    let after = |pick: &str| -> Vec<(String, u64)> {
+        let s = folder.drive(&format!("open-path one\n{pick}\nclick-plus"));
+        let name = |w: &Value| w["folder"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+        s["windows"].as_array().unwrap().iter().map(|w| (name(w), w["tabs"].as_u64().unwrap())).collect()
+    };
+    let w = |name: &str, tabs| (name.to_owned(), tabs);
+    assert_eq!(after("pick two"), [w("one", 0), w("two", 0)]);
+    assert_eq!(after("pick one/a.md"), [w("one", 1)]);
+    // Cancelled.
+    assert_eq!(after("wait 1"), [w("one", 0)]);
+    // An empty window is used, not left behind.
+    let s = folder.drive("pick two\nclick-plus");
+    assert_eq!((s["windows"].as_array().unwrap().len(), tree(&s)), (1, vec!["b.md"]));
+}

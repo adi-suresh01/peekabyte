@@ -7,6 +7,8 @@ costs. Where nothing is said about VS Code, Mdview does the same.
 
 - Return opens the file chosen in the sidebar. VS Code renames it; here that is in
   the right-click menu. Space previews.
+- Each folder has a window of its own, also when it is opened with + or Cmd+O. VS
+  Code puts it in place of the folder that is open.
 - The app quits when its last window closes, and brings it back at the next launch.
 - `md FILE` while the app is closed opens only that file and forgets the tabs of the
   last session. VS Code does this too, unless set otherwise.
