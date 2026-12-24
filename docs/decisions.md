@@ -75,7 +75,7 @@ costs. Where nothing is said about VS Code, Wisp does the same.
   that macOS guards. Other places could make macOS ask for permission or connect to
   another computer.
 
-## Diagrams (trial)
+## Diagrams
 
 - Mermaid is laid out by the `mermaid-svg` library in a program of its own,
   `wisp-diagram`, which runs for a few milliseconds. Its memory is never the app's, and a

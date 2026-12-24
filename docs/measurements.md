@@ -172,7 +172,7 @@ after opening. One app at a time, the version before and the one with both.
 55 ms for half of the documents and 1.4 seconds in the largest folder. 1,502 names were
 found to be missing. A separate search for each of them found none.
 
-## Diagrams (trial)
+## Diagrams
 
 A page with 7 real diagrams, up to 128 shapes each. Footprint in MB, 1200x800 with the
 sidebar on the built-in Retina screen, one app at a time.
