@@ -92,7 +92,7 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 - Copying a page copies the text of a diagram. Find on a page does not look into them.
 - Icons, links and animations in diagrams are left out.
 
-## Formulas (trial)
+## Formulas
 
 - `mathra` lays them out, in the same helper as diagrams. It has the font STIX Two Math
   inside, and so does the app, in `crates/app/fonts` with its license.

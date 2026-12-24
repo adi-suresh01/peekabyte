@@ -199,7 +199,7 @@ is shown as text.
 
 The app grows from 2.1 to 2.2 MB, and the helper adds 2.0.
 
-## Formulas (trial)
+## Formulas
 
 Footprint in MB, 1200x800 with the sidebar on the built-in Retina screen, one app at a
 time.
