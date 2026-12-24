@@ -986,3 +986,17 @@ fn the_plus_button_opens_what_is_picked() {
     let s = folder.drive("pick two\nclick-plus");
     assert_eq!((s["windows"].as_array().unwrap().len(), tree(&s)), (1, vec!["b.md"]));
 }
+
+#[test]
+fn a_button_hides_the_sidebar_and_brings_it_back() {
+    let folder = project();
+    let open = "folder .\nclick a.md\nfocus-sidebar";
+    let before = folder.drive(open);
+    let hidden = folder.drive(&format!("{open}\nclick-sidebar-button"));
+    assert_eq!((hidden["sidebar_width"].as_f64(), before["sidebar_width"].as_f64()), (Some(0.0), Some(260.0)));
+    assert!(hidden["page_width"].as_f64().unwrap() > before["page_width"].as_f64().unwrap() + 200.0);
+    // The arrow keys would do nothing in a list that can't be seen.
+    assert_eq!((before["focus"].as_str(), hidden["focus"].as_str()), (Some("other"), Some("page")));
+    let back = folder.drive(&format!("{open}\nclick-sidebar-button\nclick-sidebar-button"));
+    assert_eq!((&back["sidebar_width"], tree(&back)), (&before["sidebar_width"], tree(&before)));
+}

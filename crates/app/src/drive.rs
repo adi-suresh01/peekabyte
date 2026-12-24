@@ -175,6 +175,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         }
         "open-path" => app.open_path(Path::new(arg)),
         "pick" => PICK.set(Some(PathBuf::from(arg))),
+        "click-sidebar-button" => window.click_sidebar_button(),
         "click-plus" => window.sidebar().click_plus(),
         "close-window" => window.close_window(),
         // Tells later whether the image on show is still in memory.

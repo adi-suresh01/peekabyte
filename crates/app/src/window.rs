@@ -25,9 +25,9 @@ use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
-    NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSLayoutAttribute, NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 
 use crate::alert::ask;
 use crate::decode::file_url;
@@ -42,7 +42,7 @@ use crate::md_view::MdView;
 use crate::memory::release_soon;
 use crate::quickopen_panel::{PanelEvent, QuickOpen};
 use crate::render::{DETAILS_LINK, RenderOptions, color, render};
-use crate::sidebar::{self, Sidebar, SidebarEvent};
+use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::support::{self, session_changed};
 use crate::toast::Toast;
@@ -112,6 +112,13 @@ impl Window {
         // As small as VS Code gets.
         ns.setContentMinSize(NSSize::new(400.0, 270.0));
         ns.center();
+        // In the title bar, so that it is still there when the sidebar is not.
+        let hide = icon_button(mtm, ns_string!("sidebar.left"), ns_string!("Show or Hide Sidebar (\u{2318}B)"), sel!(toggleFileList:));
+        hide.setFrame(rect(32.0, 22.0));
+        let corner = NSTitlebarAccessoryViewController::new(mtm);
+        corner.setLayoutAttribute(NSLayoutAttribute::Right);
+        corner.setView(&hide);
+        ns.addTitlebarAccessoryViewController(&corner);
 
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), frame);
         split.setVertical(true);
@@ -398,8 +405,13 @@ impl Window {
 
     pub fn toggle_sidebar(&self) {
         let view = self.sidebar.view();
+        let focus = self.ns.firstResponder().and_then(|r| r.downcast::<NSView>().ok());
+        let had_focus = focus.is_some_and(|f| f.isDescendantOf(view));
         view.setHidden(!view.isHidden());
         self.split.adjustSubviews();
+        if had_focus {
+            self.focus_content();
+        }
     }
 
     pub fn focus_sidebar(&self) {
@@ -1060,6 +1072,12 @@ impl Window {
         let Ok(bytes) = std::fs::read(path) else { return };
         self.show_markdown(path, &markdown::parse(&String::from_utf8_lossy(&bytes)));
         self.md.clear();
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn click_sidebar_button(&self) {
+        let button = self.ns.titlebarAccessoryViewControllers().iter().find_map(|c| c.view().downcast::<NSButton>().ok());
+        unsafe { button.expect("the title bar has a button").performClick(None) };
     }
 
     #[cfg(feature = "drive")]

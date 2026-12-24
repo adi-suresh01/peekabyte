@@ -333,7 +333,7 @@ impl Sidebar {
         let heading = label(mtm, "EXPLORER", NSFont::systemFontOfSize(11.0));
         heading.setFrame(rect(20.0, height - 26.0, WIDTH - 54.0, 15.0));
         heading.setAutoresizingMask(top);
-        let plus = plus_button(mtm);
+        let plus = icon_button(mtm, ns_string!("plus"), ns_string!("Open Folder or File (\u{2318}O)"), sel!(openFolder:));
         plus.setFrame(rect(WIDTH - 30.0, height - 28.0, 22.0, 22.0));
         plus.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMinYMargin);
         let title = label(mtm, "", NSFont::systemFontOfSize_weight(11.0, unsafe { NSFontWeightSemibold }));
@@ -781,12 +781,12 @@ fn label(mtm: MainThreadMarker, text: &str, font: Retained<NSFont>) -> Retained<
     label
 }
 
-/// Opens the picker for folders and files, like Cmd+O.
-fn plus_button(mtm: MainThreadMarker) -> Retained<NSButton> {
-    let name = ns_string!("Open Folder or File (\u{2318}O)");
+/// A small button with one of the symbols of macOS, which does the same as a
+/// menu command. The name shows when the pointer rests on it.
+pub fn icon_button(mtm: MainThreadMarker, symbol: &NSString, name: &NSString, action: Sel) -> Retained<NSButton> {
     // Without a target, the action goes to the app delegate.
-    let button = unsafe { NSButton::buttonWithTitle_target_action(name, None, Some(sel!(openFolder:)), mtm) };
-    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("plus"), Some(name)) {
+    let button = unsafe { NSButton::buttonWithTitle_target_action(name, None, Some(action), mtm) };
+    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, Some(name)) {
         button.setImage(Some(&image));
         button.setImagePosition(NSCellImagePosition::ImageOnly);
         let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(14.0, unsafe { NSFontWeightRegular });
