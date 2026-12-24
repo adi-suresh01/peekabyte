@@ -1067,6 +1067,21 @@ fn scrolling_takes_little_memory() {
 }
 
 #[test]
+fn a_flicked_page_is_not_kept_several_times() {
+    // As from a finger on a trackpad. macOS holds on to three pictures of whatever is
+    // drawn again with each step, and more while the screen still shows them.
+    let part = format!("{}![x](a.svg)\n\n", "Some `code` and [a link](b.md) in a line of text.\n\n".repeat(20));
+    let folder = Folder::new(&[("a.md", &part.repeat(40)), ("a.svg", SVG)]);
+    let s = folder.drive(&format!("open a.md\nwait-images\n{}", "flick 300\nwait-flick\n".repeat(2)));
+    if !s["may_flick"].as_bool().unwrap() {
+        return eprintln!("skipped: macOS does not let this terminal send events");
+    }
+    assert!(s["scroll"].as_f64().unwrap() > 9000.0, "{}", s["scroll"]);
+    let pictures = s["pictures"].as_f64().unwrap();
+    assert!((1.0..2.0).contains(&pictures), "{pictures} times what is seen");
+}
+
+#[test]
 fn drawings_are_not_kept_as_pixels_unless_they_are_slow() {
     let dot = |i: u32| format!("<circle cx='{}' cy='{}' r='9' fill='none' stroke='#ff0000'/>", i % 1999, i % 997);
     let slow = SVG.replace("</svg>", &((0..60_000).map(dot).collect::<String>() + "</svg>"));

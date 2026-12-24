@@ -4,15 +4,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Weak;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSButton, NSPasteboard, NSPasteboardTypeString, NSView,
+    NSApplication, NSBitmapImageFileType, NSButton, NSPasteboard, NSPasteboardTypeString, NSScreen, NSView,
 };
-use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGEvent, CGEventField, CGImageAlphaInfo, CGScrollEventUnit, kCGColorSpaceSRGB};
 use objc2_quartz_core::CALayer;
 use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRange, NSTimer};
 use peekabyte_core::theme::{Appearance, PAPER_SELECTION, Rgba, theme};
@@ -32,6 +33,8 @@ pub struct Driver {
     find_time: Duration,
     /// The most memory used while scrolling.
     most: u64,
+    /// The most that the page had in pictures while flicked, in times of what is seen.
+    pictures: f64,
     /// How long each step through a PDF took, with everything on it.
     steps: Vec<Duration>,
     /// Where the color that was looked for is.
@@ -42,7 +45,7 @@ pub fn start(app: &AppDelegate) {
     let Some(script) = std::env::var_os("PEEKABYTE_DRIVE") else { return };
     let script = std::fs::read_to_string(&script).expect("PEEKABYTE_DRIVE names a readable file");
     let commands = script.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect();
-    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, steps: Vec::new(), color_at: None });
+    *app.ivars().driver.borrow_mut() = Some(Driver { commands, resume_at: None, pause_until: None, clipboard: None, image: None, searched: None, find_time: Duration::ZERO, most: 0, pictures: 0.0, steps: Vec::new(), color_at: None });
     ANSWERS.set(Some(VecDeque::new()));
     unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -86,6 +89,45 @@ pub fn answer(buttons: &[&str]) -> Option<usize> {
         _ => "Don't Save",
     };
     Some(buttons.iter().position(|b| *b == title).unwrap_or(buttons.len() - 1))
+}
+
+static FLICKING: AtomicBool = AtomicBool::new(false);
+static MOST: AtomicU64 = AtomicU64::new(0);
+
+/// Sends what macOS sends for a flick on a trackpad: the finger, speeding up, and
+/// then the page rolling on. Notes the most memory used on the way.
+fn flick(fastest: f64, window: i64, place: NSPoint, inside: NSPoint) {
+    let send = |delta: f64, phase: i64, rolling: i64| {
+        let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta as i32, 0, 0).expect("it can be made");
+        let set = |field, value| CGEvent::set_integer_value_field(Some(&event), field, value);
+        CGEvent::set_location(Some(&event), place);
+        set(CGEventField::ScrollWheelEventIsContinuous, 1);
+        set(CGEventField::ScrollWheelEventScrollPhase, phase);
+        set(CGEventField::ScrollWheelEventMomentumPhase, rolling);
+        // The window it is for, and where in it, from its top. Neither the function
+        // nor the first field has a public name.
+        unsafe extern "C" {
+            fn CGEventSetWindowLocation(event: &CGEvent, place: NSPoint);
+        }
+        unsafe { CGEventSetWindowLocation(&event, inside) };
+        for field in [CGEventField(51), CGEventField::MouseEventWindowUnderMousePointer, CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent] {
+            set(field, window);
+        }
+        CGEvent::post_to_pid(std::process::id() as libc::pid_t, Some(&event));
+        std::thread::sleep(Duration::from_micros(8333));
+        MOST.fetch_max(crate::memory::footprint(), Ordering::Relaxed);
+    };
+    send(-2.0, 1, 0);
+    (1..=12).for_each(|i| send(-fastest * f64::from(i) / 12.0, 2, 0));
+    send(0.0, 4, 0);
+    let mut speed = fastest;
+    send(-speed, 0, 1);
+    while speed > 1.0 {
+        speed *= 0.965;
+        send(-speed, 0, 2);
+    }
+    send(0.0, 0, 3);
+    FLICKING.store(false, Ordering::Relaxed);
 }
 
 /// Runs at most one line, so the app draws between commands. Commands joined by
@@ -134,6 +176,33 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "scroll-y" => {
             window.md().set_scroll_y(arg.parse().expect("scroll-y takes points"));
             set(&|d| d.most = d.most.max(crate::memory::footprint()));
+        }
+        "flick" => {
+            let view = window.md().view();
+            let middle = NSPoint::new(view.bounds().size.width / 2.0, view.bounds().size.height / 2.0);
+            let number = view.window().expect("it is in a window").windowNumber();
+            let mut place = view.window().unwrap().convertPointToScreen(view.convertPoint_toView(middle, None));
+            // Events count from the top of the first screen, and windows from its bottom.
+            let screen = NSScreen::screens(app.mtm()).firstObject().expect("there is a screen").frame().size.height;
+            place.y = screen - place.y;
+            let frame = view.window().unwrap().frame();
+            let inside = NSPoint::new(place.x - frame.origin.x, frame.origin.y + frame.size.height - (screen - place.y));
+            let fastest = arg.parse().expect("flick takes points per event");
+            FLICKING.store(true, Ordering::Relaxed);
+            std::thread::spawn(move || flick(fastest, number as i64, place, inside));
+        }
+        "wait-flick" => {
+            if FLICKING.load(Ordering::Relaxed) {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            }
+            let page = window.md().page();
+            let seen = page.visibleRect().size;
+            let scale = page.window().map_or(1.0, |w| w.backingScaleFactor());
+            let pictures = page.layer().map_or(0.0, |l| crate::page::picture_pixels(&l)) / (seen.width * seen.height * scale * scale);
+            set(&|d| {
+                d.most = d.most.max(MOST.load(Ordering::Relaxed));
+                d.pictures = d.pictures.max(pictures);
+            });
         }
         "click-link" => window.md().click_link(arg.parse().expect("click-link takes a number")),
         "copy-all" => {
@@ -457,6 +526,8 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             }).collect();
             state["diagram_us"] = (crate::drawings::SLOWEST.get().as_micros() as u64).into();
             state["color_at"] = serde_json::json!(app.ivars().driver.borrow().as_ref().and_then(|d| d.color_at));
+            state["pictures"] = app.ivars().driver.borrow().as_ref().map(|d| d.pictures).into();
+            state["may_flick"] = objc2_core_graphics::CGPreflightPostEventAccess().into();
             state["most_mb"] = app.ivars().driver.borrow().as_ref().map(|d| d.most >> 20).into();
             let mut steps = app.ivars().driver.borrow().as_ref().map_or_else(Vec::new, |d| d.steps.clone());
             steps.sort_unstable();

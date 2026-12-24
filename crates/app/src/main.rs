@@ -24,6 +24,7 @@ mod quickopen_panel;
 mod render;
 mod search_pane;
 mod sidebar;
+mod strips;
 mod support;
 mod tabbar;
 mod text_box;

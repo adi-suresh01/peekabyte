@@ -116,10 +116,24 @@ costs. Where nothing is said about VS Code, Peekabyte does the same.
 
 - macOS draws what is in a window with the graphics chip, and takes 100 MB for that
   whenever something changes. The app starts itself with `CA_ACCEL_BACKING=0`, so that
-  the processor does it. A scroll step then costs 3 to 5 ms of its time instead of 1 to 3.
+  the processor does it. A scroll step costs about 2 ms of its time.
 - Apple does not document this setting. If a later macOS ignores it, the app looks and
-  works the same, but takes 150 to 230 MB while scrolling again. `scripts/measure.sh
-  scroll` and a test notice that.
+  works the same, but takes 100 MB more while scrolling. `scripts/measure.sh scroll` and
+  a test notice that.
+
+## Pages in strips
+
+- macOS keeps one picture as large as the window for a page, and draws into it with each
+  step of scrolling. The screen still shows the one before, so it needs three, 14 MB each,
+  and up to three more when the page moves fast.
+- So the app puts strips of 128 points on the page. Each is drawn once and then only
+  moves. Those that are gray take half of the memory, which macOS decides by itself.
+- The strips are layers, not views. The picture of a view also covers what can be seen
+  around it, which made it worse than before: 256 MB.
+- A page that draws itself also draws the layers on it. The strips have to stay out of
+  that, or each would keep showing its first picture.
+- Raw text is still one picture, because the text cursor and typing need macOS to draw
+  it. It takes up to 61 MB while it moves fast.
 
 ## PDFs
 

@@ -84,6 +84,7 @@ impl MdView {
         scroll.setAutohidesScrollers(false);
         scroll.setDrawsBackground(true);
         scroll.setDocumentView(Some(&page));
+        page.follow(&scroll.contentView());
         let view = Self { scroll, page, storage, layout, shown: RefCell::default(), images: Images::new(mtm), drawings: Drawings::new(mtm) };
         view.restyle();
         view
@@ -185,6 +186,7 @@ impl MdView {
         *self.shown.borrow_mut() = Shown::default();
         self.images.clear();
         self.drawings.clear();
+        self.page.clear();
     }
 
     /// Source offset of whatever is at the top of the view.

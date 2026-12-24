@@ -1,16 +1,18 @@
 //! The text view that shows a rendered document.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer, NSTextStorage, NSTextView,
+    NSApplication, NSClipView, NSGraphicsContext, NSLayoutManager, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSTextContainer,
+    NSTextStorage, NSTextView, NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString};
 
 use crate::render::{CELL_END, MARKER_START, SOURCE, TableFit};
+use crate::strips::Strips;
 
 type LinkHandler = Box<dyn Fn(&str)>;
 
@@ -18,6 +20,9 @@ type LinkHandler = Box<dyn Fn(&str)>;
 pub struct State {
     on_link: RefCell<Option<LinkHandler>>,
     tables: RefCell<Vec<TableFit>>,
+    strips: Strips,
+    /// Whether a strip is being drawn. Nothing else should draw the page.
+    is_painting: Cell<bool>,
 }
 
 define_class!(
@@ -42,12 +47,66 @@ define_class!(
             unsafe { app.sendAction_to_from(sel!(putFindAway:), None, Some(self)) };
         }
 
+        /// The strips on top show everything, so this view needs no picture.
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {}
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, area: NSRect) {
+            if self.ivars().is_painting.get() {
+                let () = unsafe { msg_send![super(self), drawRect: area] };
+            }
+        }
+
+        /// Otherwise macOS scrolls ahead of what is drawn.
+        #[unsafe(method(isCompatibleWithResponsiveScrolling))]
+        fn scrolls_ahead() -> bool {
+            false
+        }
+
+        #[unsafe(method(scrolled:))]
+        fn scrolled(&self, _: &NSNotification) {
+            self.cover();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn moved_to_other_screen(&self) {
+            let () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            self.cover();
+        }
+
+        #[unsafe(method(setNeedsDisplayInRect:avoidAdditionalLayout:))]
+        fn redraw_text(&self, area: NSRect, avoids_layout: bool) {
+            let () = unsafe { msg_send![super(self), setNeedsDisplayInRect: area, avoidAdditionalLayout: avoids_layout] };
+            self.ivars().strips.redraw(area);
+        }
+
+        #[unsafe(method(setNeedsDisplayInRect:))]
+        fn redraw(&self, area: NSRect) {
+            let () = unsafe { msg_send![super(self), setNeedsDisplayInRect: area] };
+            self.ivars().strips.redraw(area);
+        }
+
+        #[unsafe(method(setNeedsDisplay:))]
+        fn redraw_all(&self, is_needed: bool) {
+            let () = unsafe { msg_send![super(self), setNeedsDisplay: is_needed] };
+            if is_needed {
+                self.ivars().strips.redraw(self.bounds());
+            }
+        }
+
         /// Lays the whole page out again when the width changes, and keeps the
         /// same line at the top.
         #[unsafe(method(setFrameSize:))]
         fn set_frame_size(&self, size: NSSize) {
             if size.width == self.frame().size.width {
-                return unsafe { msg_send![super(self), setFrameSize: size] };
+                let () = unsafe { msg_send![super(self), setFrameSize: size] };
+                return self.cover();
             }
             let top = top_char(self);
             self.fit_tables(size.width);
@@ -56,6 +115,7 @@ define_class!(
             if let Some(top) = top {
                 scroll_to_char(self, top);
             }
+            self.cover();
         }
 
         // Rich text would carry the dark theme's colors into other apps.
@@ -77,6 +137,40 @@ impl PageView {
     pub fn new(mtm: MainThreadMarker, frame: NSRect, container: &NSTextContainer) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State::default());
         unsafe { msg_send![super(this), initWithFrame: frame, textContainer: container] }
+    }
+
+    /// Keeps up with a scroll view, once the page is in it.
+    pub fn follow(&self, clip: &NSClipView) {
+        clip.setPostsBoundsChangedNotifications(true);
+        clip.setPostsFrameChangedNotifications(true);
+        let center = NSNotificationCenter::defaultCenter();
+        for change in unsafe { [NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification] } {
+            unsafe { center.addObserver_selector_name_object(self, sel!(scrolled:), Some(change), Some(clip)) };
+        }
+        self.setWantsLayer(true);
+        self.cover();
+    }
+
+    fn cover(&self) {
+        if let Some(scroll) = self.enclosingScrollView() {
+            self.ivars().strips.cover(self, scroll.contentView().bounds());
+        }
+    }
+
+    /// Lets go of what is drawn.
+    pub fn clear(&self) {
+        self.ivars().strips.clear();
+    }
+
+    /// Draws a part of the page.
+    pub fn paint(&self, area: NSRect, context: &NSGraphicsContext) {
+        self.ivars().is_painting.set(true);
+        self.displayRectIgnoringOpacity_inContext(area, context);
+        self.ivars().is_painting.set(false);
+    }
+
+    pub fn is_painting(&self) -> bool {
+        self.ivars().is_painting.get()
     }
 
     pub fn on_link(&self, handler: impl Fn(&str) + 'static) {
@@ -106,6 +200,8 @@ impl PageView {
         let (layout, container) = self.layout();
         layout.ensureLayoutForTextContainer(&container);
         self.sizeToFit();
+        // Another document may be just as high.
+        self.cover();
     }
 
     /// Left and right edge of each table, as laid out.
@@ -236,11 +332,23 @@ pub fn reveal(view: &NSTextView, piece: (u32, u32), covered: f64) {
 #[cfg(feature = "drive")]
 pub fn is_8_bit(view: &objc2_app_kit::NSView) -> bool {
     use objc2_quartz_core::CALayer;
-    let inner = view.layer().and_then(|l| unsafe { l.sublayers() });
     // The picture is a private type that describes its format in its text.
-    let is_8_bit = |l: Retained<CALayer>| {
-        let contents: Option<Retained<objc2::runtime::NSObject>> = unsafe { msg_send![&l, contents] };
-        contents.is_none_or(|c| !format!("{c:?}").contains("RGhA"))
-    };
-    inner.is_some_and(|layers| layers.iter().all(is_8_bit))
+    fn is_8_bit(layer: &CALayer) -> bool {
+        let contents: Option<Retained<objc2::runtime::NSObject>> = unsafe { msg_send![layer, contents] };
+        let inner = unsafe { layer.sublayers() };
+        contents.is_none_or(|c| !format!("{c:?}").contains("RGhA")) && inner.is_none_or(|l| l.iter().all(|l| is_8_bit(&l)))
+    }
+    view.layer().is_some_and(|l| is_8_bit(&l))
+}
+
+/// How many pixels the pictures of a layer and those in it have together. macOS may
+/// keep several of one layer.
+#[cfg(feature = "drive")]
+pub fn picture_pixels(layer: &objc2_quartz_core::CALayer) -> f64 {
+    let contents: Option<Retained<objc2::runtime::NSObject>> = unsafe { msg_send![layer, contents] };
+    let text = contents.map_or(String::new(), |c| format!("{c:?}"));
+    // Each is described as (buffer [width height] format).
+    let sizes = text.split("(buffer [").skip(1).filter_map(|b| b.split(']').next()?.split_once(' '));
+    let own: f64 = sizes.filter_map(|(w, h)| Some(w.parse::<f64>().ok()? * h.parse::<f64>().ok()?)).sum();
+    own + unsafe { layer.sublayers() }.iter().flatten().map(|l| picture_pixels(&l)).sum::<f64>()
 }

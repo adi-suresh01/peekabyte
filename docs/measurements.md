@@ -246,3 +246,28 @@ takes about 10 ms for a full redraw. All 327 SVG files on the author's Desktop l
 same as before, and 8 of them are slow enough to be kept as pixels.
 
 After this, one file takes 33.6 MB, ten tabs 33.7, and launch 149 ms.
+
+### With a finger on the trackpad
+
+The figures above come from moving the page step by step. In real use the same document
+still reached 120 MB, so the test driver now sends what a trackpad sends: a finger that
+speeds up, a page that rolls on, and the next flick before it stops. Four flicks each, 120
+events per second, in MB. "Before" is the version of the section above, and "after" draws
+the page in strips:
+
+| Points per event | Typical, before | Typical, after | At most, before | At most, after |
+|---|---|---|---|---|
+| 60 | 40 | 29 | 82 | 36 |
+| 200 | 40 | 30 | 75 | 39 |
+| 400 | 55 | 41 | 107 | 55 |
+
+The figures at most vary by about 10 from run to run. A test counts the pictures instead,
+which is exact: a page had 3.02 times what is seen, and now has less than 2.
+
+A step of 60 points takes 1.7 ms of processor time instead of 4.0, because nothing is
+drawn twice. Strips of 64 points take 1.9 ms and about as much memory. Strips of 400 take
+1.4 ms and up to 20 MB more.
+
+Screenshots of both versions were compared in ten situations: selected text, search
+marks, both themes, zoom, a smaller window, raw text and back, tables and diagrams. The
+pages are the same in all of them, apart from differences of at most 2 in 255 in one.
