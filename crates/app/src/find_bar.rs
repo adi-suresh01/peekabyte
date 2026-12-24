@@ -15,14 +15,14 @@ use wisp_core::theme::theme;
 use crate::render::color;
 use crate::sidebar::icon_button;
 
-const WIDTH: f64 = 460.0;
+const WIDTH: f64 = 480.0;
 /// Height of the row to find with, and what the row to replace with adds.
 pub const ROW: f64 = 46.0;
 const SECOND_ROW: f64 = 38.0;
 const EDGE: f64 = 8.0;
 const INPUT: f64 = 30.0;
 const BUTTON: f64 = 30.0;
-const COUNT: f64 = 92.0;
+const COUNT: f64 = 124.0;
 const FONT_SIZE: f64 = 14.0;
 
 pub enum FindEvent {
@@ -343,6 +343,7 @@ impl FindBar {
         let parent = unsafe { self.superview() }.map_or(0.0, |p| p.bounds().size.width);
         serde_json::json!({
             "query": self.query(),
+            "is_label_cut": self.ivars().count.get().map(|c| c.intrinsicContentSize().width > c.frame().size.width),
             "label": self.ivars().count.get().map(|c| c.stringValue().to_string()),
             "buttons": self.buttons().iter().map(|b| action(b)).collect::<Vec<_>>(),
             "size": [frame.size.width, frame.size.height],

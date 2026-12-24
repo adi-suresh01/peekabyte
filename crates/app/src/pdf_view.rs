@@ -4,29 +4,43 @@
 //! copying it. The document itself is let go as soon as scrolling pauses,
 //! because macOS keeps every font and every image that it has drawn from it.
 
+mod finding;
+mod marks;
+mod selecting;
+
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::ptr::{NonNull, null_mut};
+use std::rc::Rc;
 use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
-use objc2::rc::{Retained, Weak};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::rc::{Retained, Weak, autoreleasepool};
+use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSScrollView, NSView, NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification,
+    NSApplication, NSCursor, NSEvent, NSMenu, NSMenuItem, NSPasteboard, NSScrollView, NSView, NSViewBoundsDidChangeNotification,
+    NSViewFrameDidChangeNotification,
 };
-use objc2_core_foundation::{CFRetained, CFURL, CGAffineTransform};
+use objc2_core_foundation::{CFRetained, CFURL};
 use objc2_core_graphics::{
     CGContext, CGPDFArray, CGPDFBox, CGPDFDictionary, CGPDFDictionaryRef, CGPDFDocument, CGPDFPage,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSURL};
+use wisp_core::page_text::{Area, PageText};
 use wisp_core::pages::Pages;
 use wisp_core::theme::{Rgba, is_light, theme};
 
 use crate::decode::file_url;
 use crate::memory::{footprint, release_soon};
+use crate::pdf_text::{PART, TextDoc, turn, upright};
 use crate::picture::Picture;
 use crate::render::color;
+pub use finding::{Count, Go, MAX_MATCHES};
+use finding::Finding;
+use marks::{Mark, Marks};
+use selecting::Selecting;
 
 /// How much macOS may keep of what it has drawn while scrolling goes on. Less
 /// makes scans stutter, because each of their pages is a large image.
@@ -40,6 +54,18 @@ pub enum Refusal {
     Locked,
     Damaged,
 }
+
+pub enum PdfEvent {
+    /// A link to somewhere outside the document was clicked.
+    Link(String),
+    /// More was found, or the search has ended.
+    Found,
+    /// Something the user should know.
+    Notice(&'static str),
+}
+
+/// A page and a letter on it, both counted from 0.
+type Spot = (u32, u32);
 
 /// What is on screen, and where it is in the document, in pixels.
 struct Shown {
@@ -64,8 +90,19 @@ pub struct State {
     shown: RefCell<Option<Shown>>,
     /// The picture before that, to draw the next one in.
     spare: RefCell<Option<Picture>>,
-    /// Counts what was drawn, to notice a pause.
+    /// Counts what was drawn or read, to notice a pause.
     drawn: Cell<u64>,
+    /// The page and the area of each link, in order of the pages.
+    links: Vec<(usize, Area)>,
+    /// Open only while text is being read, and how many pages were read from it.
+    text_doc: RefCell<Option<TextDoc>>,
+    read: Cell<usize>,
+    /// The letters of pages on screen that have marks.
+    texts: RefCell<HashMap<usize, Rc<PageText>>>,
+    marks: Marks,
+    selecting: Selecting,
+    finding: Finding,
+    on_event: Box<dyn Fn(PdfEvent)>,
     /// How long each picture took, in milliseconds.
     #[cfg(feature = "drive")]
     took: RefCell<Vec<f64>>,
@@ -112,6 +149,76 @@ define_class!(
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn moved_to_other_screen(&self) {
             self.redraw();
+        }
+
+        /// Clicks go to the pages, not to the picture on top.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            hit.map(|_| self.retain().into_super())
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.press(event);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.drag(event);
+        }
+
+        #[unsafe(method(dragOn:))]
+        fn mouse_rests(&self, event: &NSEvent) {
+            self.drag_on(event);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            // A link can lead to a file that takes the place of this one.
+            let _keep = self.retain();
+            self.release(event);
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            let () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            self.watch_mouse();
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.set_pointer(event);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, event: &NSEvent) {
+            self.set_pointer(event);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) {
+            NSCursor::arrowCursor().set();
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _: Option<&AnyObject>) {
+            self.copy_to(&NSPasteboard::generalPasteboard());
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _: Option<&AnyObject>) {
+            self.select_everything();
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, item: &NSMenuItem) -> bool {
+            item.action() != Some(sel!(copy:)) || self.selection().is_some()
+        }
+
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for(&self, _: &NSEvent) -> Option<Retained<NSMenu>> {
+            Some(self.menu())
         }
 
         #[unsafe(method(keyDown:))]
@@ -175,6 +282,37 @@ impl PdfPages {
         with(state.doc.borrow().as_deref())
     }
 
+    /// Runs `with` with a document to read text from, opening it if needed.
+    fn with_text<R>(&self, with: impl FnOnce(Option<&TextDoc>) -> R) -> R {
+        let state = self.ivars();
+        let read = state.read.get() + 1;
+        state.read.set(read);
+        if read > PART || state.text_doc.borrow().is_none() {
+            state.read.set(1);
+            state.text_doc.borrow_mut().take();
+            *state.text_doc.borrow_mut() = TextDoc::open(&state.path);
+        }
+        self.rest_soon();
+        with(state.text_doc.borrow().as_ref())
+    }
+
+    /// The letters of a page.
+    fn page_text(&self, page: usize) -> Rc<PageText> {
+        let state = self.ivars();
+        let known = state.texts.borrow().get(&page).cloned();
+        known.unwrap_or_else(|| {
+            let size = state.sizes[page];
+            let text = autoreleasepool(|_| self.with_text(|doc| doc.map_or_else(PageText::default, |d| d.read(page, size))));
+            let text = Rc::new(text);
+            state.texts.borrow_mut().insert(page, text.clone());
+            text
+        })
+    }
+
+    fn tell(&self, event: PdfEvent) {
+        (self.ivars().on_event)(event);
+    }
+
     fn scroll_view(&self) -> Option<Retained<NSScrollView>> {
         self.enclosingScrollView()
     }
@@ -200,6 +338,65 @@ impl PdfPages {
         let right = (((all + column) / 2.0).ceil()).min(seen.origin.x + seen.size.width);
         canvas.setFrame(NSRect::new(NSPoint::new(left, seen.origin.y), NSSize::new((right - left).max(0.0), seen.size.height)));
         canvas.setNeedsDisplay(true);
+        self.show_marks();
+    }
+
+    /// Where a page is.
+    fn frame_of(&self, page: usize) -> NSRect {
+        let (top, width, height) = self.ivars().pages.borrow().page(page);
+        let left = (self.frame().size.width / 2.0 - width / 2.0).round();
+        NSRect::new(NSPoint::new(left, top), NSSize::new(width, height))
+    }
+
+    /// Where a part of a page is.
+    fn place_of(&self, page: usize, [left, top, right, bottom]: Area) -> NSRect {
+        let (frame, (width, height)) = (self.frame_of(page), self.ivars().sizes[page]);
+        let (x, y) = (frame.size.width / width, frame.size.height / height);
+        NSRect::new(
+            NSPoint::new(frame.origin.x + f64::from(left) * x, frame.origin.y + f64::from(top) * y),
+            NSSize::new(f64::from(right - left) * x, f64::from(bottom - top) * y),
+        )
+    }
+
+    /// The page at a point, or the closest one, and where the point is on it.
+    fn on_page(&self, point: NSPoint) -> (usize, f32, f32) {
+        let page = self.ivars().pages.borrow().nearest(point.y);
+        let (frame, (width, height)) = (self.frame_of(page), self.ivars().sizes[page]);
+        let x = (point.x - frame.origin.x) * width / frame.size.width;
+        let y = (point.y - frame.origin.y) * height / frame.size.height;
+        (page, x as f32, y as f32)
+    }
+
+    /// The areas to mark on pages that can be seen.
+    fn marked(&self) -> Vec<(Mark, usize, Area)> {
+        let (state, seen) = (self.ivars(), self.visibleRect());
+        let pages = state.pages.borrow().between(seen.origin.y, seen.max().y);
+        state.texts.borrow_mut().retain(|page, _| pages.contains(page));
+        let mut marked = Vec::new();
+        for page in pages {
+            let number = page as u32;
+            let mut mark = |mark, from: u32, to: u32| {
+                let pieces = self.page_text(page).pieces(from as usize..to as usize);
+                marked.extend(pieces.into_iter().map(|p| (mark, page, p)));
+            };
+            if let Some((from, to)) = self.selection().filter(|(from, to)| from.0 <= number && number <= to.0) {
+                let end = if to.0 == number { to.1 } else { u32::MAX };
+                mark(Mark::Selection, if from.0 == number { from.1 } else { 0 }, end);
+            }
+            let found = self.found();
+            for place in found.on_page(number) {
+                let is_current = found.current() == Some(*place);
+                mark(if is_current { Mark::Match } else { Mark::Other }, place.at, place.at + place.len);
+            }
+        }
+        marked
+    }
+
+    fn show_marks(&self) {
+        let Some(canvas) = self.ivars().canvas.get() else { return };
+        let Some(layer) = canvas.layer() else { return };
+        let areas: Vec<_> = self.marked().into_iter().map(|(mark, page, area)| (mark, self.place_of(page, area))).collect();
+        self.ivars().marks.show(&layer, canvas.frame().origin, &areas);
     }
 
     /// Draws everything on screen again.
@@ -249,11 +446,10 @@ impl PdfPages {
     fn draw(&self, context: &CGContext, area: NSRect) {
         let state = self.ivars();
         fill(context, theme().content_bg, area);
-        let (pages, middle) = (state.pages.borrow(), self.frame().size.width / 2.0);
+        let pages = state.pages.borrow().between(area.origin.y, area.max().y);
         self.with_doc(|doc| {
-            for i in pages.between(area.origin.y, area.origin.y + area.size.height) {
-                let (top, width, height) = pages.page(i);
-                let place = NSRect::new(NSPoint::new((middle - width / 2.0).round(), top), NSSize::new(width, height));
+            for i in pages {
+                let place = self.frame_of(i);
                 // Paper is white in every theme.
                 fill(context, theme().paper, place);
                 let Some(page) = CGPDFDocument::page(doc, i + 1) else { continue };
@@ -261,12 +457,10 @@ impl PdfPages {
                 CGContext::save_g_state(Some(context));
                 CGContext::clip_to_rect(Some(context), place);
                 // Pages count from the bottom left.
-                CGContext::translate_ctm(Some(context), place.origin.x, place.origin.y + height);
-                CGContext::scale_ctm(Some(context), width / own_width, -height / own_height);
-                let own = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(own_width, own_height));
+                CGContext::translate_ctm(Some(context), place.origin.x, place.max().y);
+                CGContext::scale_ctm(Some(context), place.size.width / own_width, -place.size.height / own_height);
                 // Turns pages that are stored sideways.
-                let turn: CGAffineTransform = CGPDFPage::drawing_transform(Some(&page), CGPDFBox::CropBox, own, 0, true);
-                CGContext::concat_ctm(Some(context), turn);
+                CGContext::concat_ctm(Some(context), turn(Some(&page), state.sizes[i]));
                 CGContext::draw_pdf_page(Some(context), Some(&page));
                 CGContext::restore_g_state(Some(context));
             }
@@ -289,6 +483,7 @@ impl PdfPages {
     fn rest(&self) {
         let state = self.ivars();
         state.doc.borrow_mut().take();
+        state.text_doc.borrow_mut().take();
         state.spare.borrow_mut().take();
         let mut shown = state.shown.borrow_mut();
         let layer = state.canvas.get().and_then(|c| c.layer());
@@ -311,8 +506,12 @@ impl PdfPages {
     }
 
     fn scroll_by(&self, points: f64) {
+        self.scroll_to_height(self.visibleRect().origin.y + points);
+    }
+
+    fn scroll_to_height(&self, y: f64) {
         let (seen, height) = (self.visibleRect(), self.frame().size.height);
-        let y = (seen.origin.y + points).clamp(0.0, (height - seen.size.height).max(0.0));
+        let y = y.clamp(0.0, (height - seen.size.height).max(0.0));
         self.scrollPoint(NSPoint::new(seen.origin.x, y.round()));
     }
 }
@@ -330,25 +529,48 @@ fn open(path: &Path) -> Option<CFRetained<CGPDFDocument>> {
     CGPDFDocument::with_url(Some(url))
 }
 
-/// Whether a page has something on top that macOS leaves out when it draws the
-/// page: filled-in forms, marked text, notes.
-fn has_extras(page: &CGPDFPage) -> bool {
+/// Calls `on_link` with the area of each link of a page. Returns whether the page
+/// has something else on top that macOS leaves out when it draws the page:
+/// filled-in forms, marked text, notes.
+fn look_through_notes(page: &CGPDFPage, mut on_link: impl FnMut(NSRect)) -> bool {
     let dictionary = CGPDFPage::dictionary(Some(page));
     let mut notes = null_mut();
     if !unsafe { CGPDFDictionary::array(dictionary, NonNull::from(c"Annots").cast(), &mut notes) } {
         return false;
     }
-    (0..unsafe { CGPDFArray::count(notes) }).any(|i| {
+    let mut has_others = false;
+    for i in 0..unsafe { CGPDFArray::count(notes) } {
         let mut note: CGPDFDictionaryRef = null_mut();
         let mut kind = std::ptr::null();
-        unsafe {
+        let has_kind = unsafe {
             CGPDFArray::dictionary(notes, i, &mut note)
                 && CGPDFDictionary::name(note, NonNull::from(c"Subtype").cast(), &mut kind)
                 && !kind.is_null()
-                // Links have no look of their own, and pop-ups belong to notes.
-                && !matches!(std::ffi::CStr::from_ptr(kind).to_bytes(), b"Link" | b"Popup")
+        };
+        match if has_kind { unsafe { std::ffi::CStr::from_ptr(kind) }.to_bytes() } else { b"" } {
+            b"Link" => area_of(note).into_iter().for_each(&mut on_link),
+            // They belong to notes.
+            b"Popup" | b"" => {}
+            _ => has_others = true,
         }
-    })
+    }
+    has_others
+}
+
+fn area_of(note: CGPDFDictionaryRef) -> Option<NSRect> {
+    let mut sides = null_mut();
+    if !unsafe { CGPDFDictionary::array(note, NonNull::from(c"Rect").cast(), &mut sides) } {
+        return None;
+    }
+    let mut side = [0.0; 4];
+    for (i, side) in side.iter_mut().enumerate() {
+        if !unsafe { CGPDFArray::number(sides, i, side) } {
+            return None;
+        }
+    }
+    // Any two opposite corners will do.
+    let [a, b, c, d] = side;
+    Some(NSRect::new(NSPoint::new(a.min(c), b.min(d)), NSSize::new((a - c).abs(), (b - d).abs())))
 }
 
 pub struct PdfView {
@@ -359,22 +581,25 @@ pub struct PdfView {
 }
 
 impl PdfView {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect, path: &Path, zoom: f64) -> Result<Self, Refusal> {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect, path: &Path, zoom: f64, on_event: impl Fn(PdfEvent) + 'static) -> Result<Self, Refusal> {
         let doc = open(path).ok_or(Refusal::Damaged)?;
         // Many files are locked against changes only, and open without a password.
         if CGPDFDocument::is_encrypted(Some(&doc)) && !CGPDFDocument::is_unlocked(Some(&doc)) {
             return Err(Refusal::Locked);
         }
-        let mut is_incomplete = false;
-        let sizes: Vec<_> = (1..=CGPDFDocument::number_of_pages(Some(&doc)))
+        let (mut is_incomplete, mut links) = (false, Vec::new());
+        let sizes: Vec<_> = (0..CGPDFDocument::number_of_pages(Some(&doc)))
             .map(|i| {
-                let Some(page) = CGPDFDocument::page(Some(&doc), i) else { return (612.0, 792.0) };
-                is_incomplete = is_incomplete || has_extras(&page);
+                let usual = (612.0, 792.0);
+                let Some(page) = CGPDFDocument::page(Some(&doc), i + 1) else { return usual };
                 let size = CGPDFPage::box_rect(Some(&page), CGPDFBox::CropBox).size;
                 let is_sideways = CGPDFPage::rotation_angle(Some(&page)) % 180 != 0;
-                if is_sideways { (size.height, size.width) } else { (size.width, size.height) }
+                let size = if is_sideways { (size.height, size.width) } else { (size.width, size.height) };
+                let size = if size.0 >= 1.0 && size.1 >= 1.0 { size } else { usual };
+                let on_link = |area| links.push((i, upright(area, turn(Some(&page), size), size.1)));
+                is_incomplete |= look_through_notes(&page, on_link);
+                size
             })
-            .map(|(w, h)| if w >= 1.0 && h >= 1.0 { (w, h) } else { (612.0, 792.0) })
             .collect();
         if sizes.is_empty() {
             return Err(Refusal::Damaged);
@@ -390,6 +615,14 @@ impl PdfView {
             shown: RefCell::default(),
             spare: RefCell::default(),
             drawn: Cell::default(),
+            links,
+            text_doc: RefCell::default(),
+            read: Cell::default(),
+            texts: RefCell::default(),
+            marks: Marks::default(),
+            selecting: Selecting::default(),
+            finding: Finding::default(),
+            on_event: Box::new(on_event),
             #[cfg(feature = "drive")]
             took: RefCell::default(),
         };
@@ -447,6 +680,85 @@ impl PdfView {
         self.go_to(place);
     }
 
+    /// Starts the next search at the selection, or at what is on screen.
+    pub fn find_from(&self, is_after: bool) {
+        self.pages.find_from(is_after);
+    }
+
+    /// Marks what is found. `covered` is how much of the top something else hides.
+    pub fn look_for(&self, query: &str, go: Go, covered: f64) {
+        self.pages.look_for(query, go, covered);
+    }
+
+    /// Goes some matches on or back.
+    pub fn step(&self, by: isize) {
+        self.pages.step(by);
+    }
+
+    pub fn count_found(&self) -> Count {
+        self.pages.count_found()
+    }
+
+    /// Takes the marks away and selects the match at hand.
+    pub fn end_finding(&self) {
+        self.pages.end_finding();
+    }
+
+    /// The selected text, if it is within one page and no longer than `most`.
+    pub fn short_selection(&self, most: u32) -> Option<String> {
+        self.pages.selection().filter(|(from, to)| from.0 == to.0 && to.1 - from.1 <= most)?;
+        self.pages.selected_text()
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn copy_to(&self, board: &NSPasteboard) {
+        self.pages.copy_to(board);
+    }
+
+    /// Where a point of a page, counted from 1, is in the window.
+    #[cfg(feature = "drive")]
+    pub fn in_window(&self, page: usize, x: f32, y: f32) -> NSPoint {
+        self.pages.in_window(page - 1, x, y)
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn finding_state(&self, covered: f64) -> serde_json::Value {
+        self.pages.finding_state(covered)
+    }
+
+    /// Reads three pages letter by letter and looks up some links, without
+    /// following them. Tells how much there was.
+    #[cfg(feature = "drive")]
+    pub fn try_text(&self) -> String {
+        let (state, last) = (self.pages.ivars(), self.pages.ivars().sizes.len() - 1);
+        let (mut letters, mut outside) = (0, 0);
+        for page in [0, last / 2, last] {
+            let (text, (width, height)) = (self.pages.page_text(page), state.sizes[page]);
+            let pieces = text.pieces(0..usize::MAX);
+            letters += text.len();
+            let is_outside = |p: &&Area| p[2] < 0.0 || p[3] < 0.0 || f64::from(p[0]) > width || f64::from(p[1]) > height;
+            outside += pieces.iter().filter(is_outside).count();
+        }
+        let (mut leads, mut dead) = (0, 0);
+        for (page, [left, top, right, bottom]) in state.links.iter().take(20) {
+            let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
+            let link = autoreleasepool(|_| self.pages.with_text(|d| d?.link(*page, state.sizes[*page], x, y)));
+            *(if link.is_some() { &mut leads } else { &mut dead }) += 1;
+        }
+        format!("{letters}_letters_{outside}_outside_{leads}_links_{dead}_dead")
+    }
+
+    /// Shows the top of a page, counted from 1.
+    #[cfg(feature = "drive")]
+    pub fn go_to_page(&self, page: usize) {
+        self.pages.scroll_to_height(self.pages.frame_of(page - 1).origin.y);
+    }
+
+    #[cfg(feature = "drive")]
+    pub fn is_drawn(&self) -> bool {
+        self.pages.ivars().shown.borrow().is_some()
+    }
+
     /// Forgets how long pictures took so far.
     #[cfg(feature = "drive")]
     pub fn time_again(&self) {
@@ -486,7 +798,22 @@ impl PdfView {
         let (seen, all) = (self.pages.visibleRect(), self.pages.frame().size);
         let mut took = state.took.borrow().clone();
         took.sort_by(f64::total_cmp);
+        // Before the questions below, which read text.
+        let is_text_open = state.text_doc.borrow().is_some();
+        let marked = self.pages.marked();
+        let on_screen = |r: NSRect| {
+            let r = self.pages.convertRect_toView(r, None);
+            [r.origin.x, r.origin.y, r.max().x, r.max().y]
+        };
+        let (page, _, top) = self.pages.on_page(seen.origin);
         serde_json::json!({
+            "is_text_open": is_text_open,
+            "has_read_text": self.pages.count_found().has_text,
+            "marked": marked.iter().map(|m| m.2).collect::<Vec<_>>(),
+            "marked_on_screen": marked.first().map(|m| on_screen(self.pages.place_of(m.1, m.2))),
+            "selected": self.pages.selected_text(),
+            "pointer": self.pages.pointer(),
+            "top_of_page": [page as i64 + 1, top.round() as i64],
             "pictures": took.len(),
             "median_ms": took.get(took.len() / 2),
             "slow_ms": took.get(took.len() * 95 / 100),

@@ -12,6 +12,7 @@ use super::Window;
 use crate::find_bar::{FindBar, FindEvent};
 use crate::layout::TextLayout;
 use crate::page::{reveal, top_char};
+use crate::pdf_view::{self, Go, PdfEvent};
 use crate::tabbar;
 
 /// More matches than anyone goes through.
@@ -53,7 +54,9 @@ impl Window {
         let open = self.finding.bar.borrow().clone();
         // What is selected is likely what to look for.
         let selected = if open.as_ref().is_some_and(|b| b.has_focus()) { None } else { self.selected_line() };
-        if let Some((view, _)) = self.searchable() {
+        if let Some(pdf) = &*self.pdf.borrow() {
+            pdf.find_from(false);
+        } else if let Some((view, _)) = self.searchable() {
             let range = view.selectedRange();
             let is_place = range.length > 0 || self.editor.borrow().is_some();
             self.finding.origin.set(if is_place { range.location } else { top_char(&view).unwrap_or(0) });
@@ -86,9 +89,13 @@ impl Window {
 
     /// The selected text, if it is short and within one line.
     pub fn selected_line(&self) -> Option<String> {
-        let (view, _) = self.searchable()?;
-        let range = view.selectedRange();
-        let text = (1..=200).contains(&range.length).then(|| view.string().substringWithRange(range).to_string())?;
+        let text = if let Some(pdf) = &*self.pdf.borrow() {
+            pdf.short_selection(200)?
+        } else {
+            let (view, _) = self.searchable()?;
+            let range = view.selectedRange();
+            (1..=200).contains(&range.length).then(|| view.string().substringWithRange(range).to_string())?
+        };
         (!text.contains(['\n', '\r', '\u{fffc}'])).then_some(text)
     }
 
@@ -109,6 +116,9 @@ impl Window {
         if let Some(bar) = &bar {
             *self.finding.query.borrow_mut() = bar.query();
         }
+        if self.pdf.borrow().is_some() {
+            return self.look_in_pdf(if go { Go::There } else { Go::Nowhere });
+        }
         let found = self.searchable().map(|(view, layout)| {
             let marks = self.matches(&view);
             layout.set_marks(marks, 0);
@@ -123,6 +133,27 @@ impl Window {
         }
     }
 
+    fn look_in_pdf(&self, go: Go) {
+        if let Some(pdf) = self.pdf.borrow().as_ref().filter(|_| self.finding.bar.borrow().is_some()) {
+            pdf.look_for(&self.finding.query.borrow(), go, self.covered());
+        }
+        self.update_count();
+    }
+
+    /// Something happened in the PDF on show.
+    pub(super) fn pdf_event(&self, event: PdfEvent) {
+        match event {
+            PdfEvent::Link(link) => self.follow(&link),
+            PdfEvent::Found => self.update_count(),
+            PdfEvent::Notice(text) => self.notify(text, None),
+        }
+    }
+
+    /// How much of the top of the content the bar hides.
+    fn covered(&self) -> f64 {
+        self.finding.bar.borrow().as_ref().map_or(0.0, |b| b.frame().size.height + 8.0)
+    }
+
     fn matches(&self, view: &NSTextView) -> Vec<(u32, u32)> {
         let Some(finder) = Finder::new(&self.finding.query.borrow()) else { return Vec::new() };
         let find = |text: &str| in_utf16(text, &finder.all(text, MAX_MATCHES));
@@ -133,12 +164,21 @@ impl Window {
     }
 
     fn show_mark(&self, view: &NSTextView, mark: (u32, u32)) {
-        let covered = self.finding.bar.borrow().as_ref().map_or(0.0, |b| b.frame().size.height + 8.0);
-        reveal(view, mark, covered);
+        reveal(view, mark, self.covered());
     }
 
     fn update_count(&self) {
         let Some(bar) = &*self.finding.bar.borrow() else { return };
+        if let Some(pdf) = &*self.pdf.borrow() {
+            let count = pdf.count_found();
+            let more = if count.is_reading || count.total == pdf_view::MAX_MATCHES { "+" } else { "" };
+            return match count.total {
+                0 if self.finding.query.borrow().is_empty() => bar.set_count("", false),
+                0 if count.is_reading => bar.set_count("Searching\u{2026}", false),
+                0 => bar.set_count(if count.has_text { "No results" } else { "No text" }, true),
+                total => bar.set_count(&format!("{} of {total}{more}", count.number), false),
+            };
+        }
         let (current, total) = self.searchable().map_or((0, 0), |(_, l)| (l.current() + 1, l.marks()));
         let more = if total == MAX_MATCHES { "+" } else { "" };
         match total {
@@ -153,8 +193,18 @@ impl Window {
         if self.finding.query.borrow().is_empty() {
             return self.find(false);
         }
-        let Some((view, layout)) = self.searchable() else { return };
         let is_open = self.finding.bar.borrow().is_some();
+        if self.pdf.borrow().is_some() {
+            if !is_open {
+                // The text is gone, so this is a new search.
+                self.find(false);
+                self.pdf.borrow().iter().for_each(|p| p.find_from(by > 0));
+                return self.look_in_pdf(if by > 0 { Go::There } else { Go::Back });
+            }
+            self.pdf.borrow().iter().for_each(|p| p.step(by));
+            return self.update_count();
+        }
+        let Some((view, layout)) = self.searchable() else { return };
         if !is_open {
             // The match selected last is the one to go on from.
             self.finding.origin.set(view.selectedRange().location);
@@ -216,6 +266,9 @@ impl Window {
     /// Closes the bar and selects the match it was at.
     pub fn close_find(&self) {
         let Some(bar) = self.finding.bar.borrow_mut().take() else { return };
+        if let Some(pdf) = &*self.pdf.borrow() {
+            pdf.end_finding();
+        }
         if let Some((view, layout)) = self.searchable()
             && let Some(mark) = layout.mark(layout.current())
         {
@@ -300,6 +353,11 @@ impl Window {
         let bar = self.finding.bar.borrow();
         let mut state = bar.as_ref().map_or_else(|| serde_json::json!({}), |b| b.state());
         state["open"] = bar.is_some().into();
+        if let Some(pdf) = &*self.pdf.borrow() {
+            let found = pdf.finding_state(bar.as_ref().map_or(0.0, |b| b.frame().size.height));
+            state.as_object_mut().expect("made above").extend(found.as_object().expect("made there").clone());
+            return state;
+        }
         let Some((view, layout)) = self.searchable() else { return state };
         state["total"] = layout.marks().into();
         state["current"] = if layout.marks() > 0 { layout.current() + 1 } else { 0 }.into();

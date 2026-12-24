@@ -62,8 +62,21 @@ costs. Where nothing is said about VS Code, Wisp does the same.
 
 ## PDFs (trial)
 
-- They can be looked at, zoomed and scrolled. Text can't be selected, copied or found,
-  and links do not react.
+- Pages are drawn by the app itself. Apple's PDFKit is only loaded to read text, when
+  something is selected, looked for or followed for the first time, and its document is
+  closed 0.3 seconds later.
+- PDFKit has a call for the place of a letter, but it does not count line breaks, so it
+  is off by one more letter with each line. The app asks for a selection of one letter
+  instead, which is right.
+- Search reads the text on another thread, 25 pages at a time, starting at the page on
+  show. It keeps the plain text until the find bar closes, about 1 MB for 300 pages.
+- A phrase is found across the end of a line, but not when a word is split by a hyphen
+  or when it goes on in the next page.
+- Scanned pages have no text, unless the scanner added it. The app says so.
+- Links to web pages, places in the document and other files work as in markdown. Links
+  that start a program or a script do nothing.
+- A PDF that forbids copying can be read and searched, but not copied from.
+- Searching all files leaves PDFs out, because reading them takes too long.
 - Form fields, marked text and notes are not drawn, and a message says so. macOS only
   draws them in PDFKit, which keeps up to 190 MB after a file is closed.
 - Files with a password are refused.

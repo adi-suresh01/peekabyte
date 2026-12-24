@@ -52,6 +52,11 @@ impl Pages {
         first..self.places.partition_point(|p| p.0 < bottom).max(first)
     }
 
+    /// The page at a height, or the closest one.
+    pub fn nearest(&self, y: f64) -> usize {
+        self.places.partition_point(|p| p.0 + p.2 + GAP / 2.0 <= y).min(self.count().saturating_sub(1))
+    }
+
     /// A height as a place that stays right at another scale.
     pub fn place(&self, y: f64) -> usize {
         let Some(page) = self.places.partition_point(|p| p.0 - GAP <= y).checked_sub(1) else { return 0 };
@@ -93,6 +98,7 @@ mod tests {
         assert_eq!(pages.between(112.0, 124.0), 1..1);
         assert_eq!(pages.between(111.0, 125.0), 0..2);
         assert_eq!(pages.between(0.0, 5000.0), 0..10);
+        assert_eq!([-9.0, 50.0, 117.0, 119.0, 9999.0].map(|y| pages.nearest(y)), [0, 0, 0, 1, 9]);
         assert!(pages.between(5000.0, 6000.0).is_empty());
     }
 

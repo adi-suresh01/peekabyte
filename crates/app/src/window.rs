@@ -970,7 +970,13 @@ impl Window {
         self.drop_image();
         self.drop_pdf();
         self.md.clear();
-        match PdfView::new(self.ns.mtm(), self.md.view().frame(), path, self.zoom.get()) {
+        let window = self.this.clone();
+        let on_event = move |event| {
+            if let Some(window) = window.upgrade() {
+                window.pdf_event(event);
+            }
+        };
+        match PdfView::new(self.ns.mtm(), self.md.view().frame(), path, self.zoom.get(), on_event) {
             Ok(view) => {
                 self.cover_page(view.view());
                 if view.is_incomplete {
@@ -998,7 +1004,8 @@ impl Window {
             None => self.md.text().trim().replace(' ', "_"),
             Some(pdf) => {
                 let blank = [0.0, 0.5, 1.0].iter().filter(|share| !pdf.draws_something(**share)).count();
-                format!("{}_pages{}_{blank}_blank", pdf.state()["pages"], if pdf.is_incomplete { "_incomplete" } else { "" })
+                let extra = if pdf.is_incomplete { "_incomplete" } else { "" };
+                format!("{}_pages{extra}_{blank}_blank_{}", pdf.state()["pages"], pdf.try_text())
             }
         };
         self.drop_pdf();
@@ -1009,6 +1016,18 @@ impl Window {
     pub fn with_pdf(&self, action: impl FnOnce(&PdfView)) {
         action(self.pdf.borrow().as_ref().expect("a PDF is on show"));
         self.ns.displayIfNeeded();
+    }
+
+    /// Where a point of a page of the PDF is in the window.
+    #[cfg(feature = "drive")]
+    pub fn pdf_point(&self, page: usize, x: f32, y: f32) -> NSPoint {
+        self.pdf.borrow().as_ref().expect("a PDF is on show").in_window(page, x, y)
+    }
+
+    /// Whether the search in the PDF is still under way.
+    #[cfg(feature = "drive")]
+    pub fn is_finding(&self) -> bool {
+        self.pdf.borrow().as_ref().is_some_and(|p| p.count_found().is_reading)
     }
 
     fn drop_image(&self) {
@@ -1199,6 +1218,44 @@ impl Window {
             NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, self.ns.windowNumber(), None, &letters, &letters, false, key,
         );
         self.ns.sendEvent(&event.expect("a key"));
+    }
+
+    /// Uses the mouse at a point of the window: "down", "drag", "up" or "move".
+    #[cfg(feature = "drive")]
+    pub fn mouse(&self, what: &str, at: NSPoint, clicks: isize, shift: bool) {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        let kind = match what {
+            "down" => NSEventType::LeftMouseDown,
+            "drag" => NSEventType::LeftMouseDragged,
+            "up" => NSEventType::LeftMouseUp,
+            _ => NSEventType::MouseMoved,
+        };
+        let keys = if shift { NSEventModifierFlags::Shift } else { NSEventModifierFlags::empty() };
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, at, keys, 0.0, self.ns.windowNumber(), None, 0, clicks, 1.0,
+        );
+        let event = event.expect("a mouse event");
+        // Sent the way macOS does. It would not send a first click to a window that
+        // is behind another, and tests run while people work.
+        let pages = self.pdf.borrow().as_ref().map(|p| p.pages().retain()).expect("a PDF is on show");
+        match what {
+            "down" => {
+                let hit = self.ns.contentView().and_then(|v| v.hitTest(at)).expect("inside the window");
+                assert!(std::ptr::eq(&*hit, &**pages as *const NSView), "nothing is on top");
+                self.ns.makeFirstResponder(Some(&pages));
+                pages.mouseDown(&event);
+            }
+            "drag" => pages.mouseDragged(&event),
+            "up" => pages.mouseUp(&event),
+            _ => pages.mouseMoved(&event),
+        }
+    }
+
+    /// Does what a menu item does, whichever view has the keyboard.
+    #[cfg(feature = "drive")]
+    pub fn perform(&self, action: objc2::runtime::Sel) {
+        let has_done = self.ns.firstResponder().is_some_and(|r| unsafe { r.tryToPerform_with(action, None) });
+        assert!(has_done, "the content knows {action:?}");
     }
 
     #[cfg(feature = "drive")]

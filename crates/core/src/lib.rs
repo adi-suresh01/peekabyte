@@ -9,6 +9,7 @@ pub mod kind;
 pub mod lines;
 mod html;
 pub mod markdown;
+pub mod page_text;
 pub mod pages;
 pub mod quickopen;
 pub mod recovery;

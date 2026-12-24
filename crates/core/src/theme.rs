@@ -204,6 +204,12 @@ pub static LIGHT_MODERN: Theme = Theme {
     },
 };
 
+/// Laid over a page of a PDF, which is white in both themes: what is selected,
+/// the match that find is at, and all the others.
+pub const PAPER_SELECTION: Rgba = Rgba(0x00, 0x78, 0xD4, 0x4D);
+pub const PAPER_MATCH: Rgba = Rgba(0xFF, 0x78, 0x00, 0x80);
+pub const PAPER_OTHERS: Rgba = Rgba(0xFF, 0xD6, 0x00, 0x66);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +255,17 @@ mod tests {
                 let least = if what == "found" || what == "line numbers" { 2.8 } else { 4.0 };
                 assert!(is >= least, "{what}: {is:.2}");
             }
+        }
+    }
+
+    #[test]
+    fn marks_on_paper_leave_the_text_readable() {
+        let over = |c: Rgba, v: u8| {
+            let part = |c: u8, a: u8| ((u32::from(c) * u32::from(a) + u32::from(v) * (255 - u32::from(a))) / 255) as u8;
+            Rgba(part(c.0, c.3), part(c.1, c.3), part(c.2, c.3), 0xFF)
+        };
+        for mark in [PAPER_SELECTION, PAPER_MATCH, PAPER_OTHERS] {
+            assert!(contrast(over(mark, 0), over(mark, 0xFF)) >= 4.5);
         }
     }
 

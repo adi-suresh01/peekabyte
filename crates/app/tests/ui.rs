@@ -1369,12 +1369,31 @@ fn escape_in_the_text_puts_find_away() {
 /// A PDF with one page for each size, filled with its color. The last part goes
 /// into the description of the page.
 fn pdf(pages: &[(u32, u32, &str, &str)]) -> String {
+    let look = |(width, height, color, more): &(u32, u32, &str, &str)| {
+        (format!("/MediaBox[0 0 {width} {height}]{more}"), format!("{color} rg 0 0 {width} {height} re f"))
+    };
+    pdf_of(&pages.iter().map(look).collect::<Vec<_>>())
+}
+
+/// A PDF with pages of 600x800 that have lines of text, 30 apart. The first is
+/// 300 from the top and 100 from the left, and the letters take 4 to 15.
+fn text_pdf(pages: &[(&str, &str)]) -> String {
+    let look = |(text, more): &(&str, &str)| {
+        let lines: String = text.lines().map(|l| format!("({l}) Tj 0 -30 Td ")).collect();
+        let font = "/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>";
+        (format!("/MediaBox[0 0 600 800]{font}{more}"), format!("BT /F 20 Tf 100 500 Td {lines}ET"))
+    };
+    pdf_of(&pages.iter().map(look).collect::<Vec<_>>())
+}
+
+/// A PDF from the description and the content of each page. The first page is
+/// object 3, the next is 5.
+fn pdf_of(pages: &[(String, String)]) -> String {
     let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
     let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_owned(), format!("<</Type/Pages/Count {}/Kids[{kids}]>>", pages.len())];
-    for (i, (width, height, color, more)) in pages.iter().enumerate() {
-        let look = format!("{color} rg 0 0 {width} {height} re f");
-        objects.push(format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {width} {height}]/Contents {} 0 R{more}>>", 4 + 2 * i));
-        objects.push(format!("<</Length {}>>stream\n{look}\nendstream", look.len()));
+    for (i, (about, content)) in pages.iter().enumerate() {
+        objects.push(format!("<</Type/Page/Parent 2 0 R/Contents {} 0 R{about}>>", 4 + 2 * i));
+        objects.push(format!("<</Length {}>>stream\n{content}\nendstream", content.len()));
     }
     let mut out = "%PDF-1.4\n".to_owned();
     let mut places = String::new();
@@ -1408,7 +1427,7 @@ fn a_pdf_shows_its_pages() {
 #[test]
 fn a_pdf_at_rest_holds_one_picture_and_nothing_else() {
     let folder = Folder::new(&[("gray.pdf", &pdf(&[(600, 800, GRAY, ""); 9])), ("red.pdf", &pdf(&[(600, 800, RED, ""); 9]))]);
-    let moving = folder.drive("open gray.pdf\npdf-step 30 && pdf-step 30");
+    let moving = folder.drive("open gray.pdf\nwait-drawn\npdf-step 30 && pdf-step 30");
     assert_eq!((moving["pdf"]["is_document_open"].as_bool(), moving["pdf"]["has_spare"].as_bool()), (Some(true), Some(true)));
     let per_pixel = |s: &Value| s["pdf"]["picture_bytes"].as_f64().unwrap() / s["pdf"]["pixels"].as_f64().unwrap();
     assert!(per_pixel(&moving) >= 4.0);
@@ -1488,4 +1507,177 @@ fn a_pdf_that_changes_is_drawn_again_in_place() {
     assert!(results(&s).iter().all(|r| !r.contains("a.pdf")), "{:?}", results(&s)[0]);
     let s = folder.drive("open a.pdf\ndelete a.pdf\nwait 600\npdf-step 50");
     assert_eq!(s["tabs"][0]["deleted"], true);
+}
+
+#[test]
+fn the_count_of_many_matches_can_be_read() {
+    let folder = Folder::new(&[("a.md", &"e ".repeat(30_000))]);
+    let s = folder.drive("open a.md\nfind\nfind-type e\nfind-key up");
+    assert_eq!(s["find"]["label"], "20000 of 20000+");
+    assert_eq!(s["find"]["is_label_cut"], false);
+}
+
+/// Two pages with text and one without.
+fn book() -> Folder {
+    let pages = [("Hello wide world\nsecond line", ""), ("Hello again", ""), ("", "")];
+    Folder::new(&[("a.pdf", &text_pdf(&pages)), ("b.md", "text")])
+}
+
+#[test]
+fn text_in_a_pdf_can_be_selected_and_copied() {
+    let folder = book();
+    let run = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\n{script}"));
+    let selected = |script: &str| run(script)["pdf"]["selected"].clone();
+    assert_eq!(selected("pdf-drag 1 98 297 1 500 330"), "Hello wide world\nsecond line");
+    // Backwards, and into the next page.
+    assert_eq!(selected("pdf-drag 1 193 297 1 153 297"), "wide");
+    assert_eq!(selected("resize 600 700\npdf-drag 1 98 330 2 146 297"), "second line\nHello");
+    // Past the edge of the window, the pages scroll along.
+    let s = run("pdf-drag 1 98 330 2 146 297");
+    assert!(s["pdf"]["y"].as_f64().unwrap() > 20.0 && s["pdf"]["selected"].as_str().unwrap().starts_with("second line\nHello"));
+    assert_eq!(selected("pdf-click 1 103 297 2"), "Hello");
+    assert_eq!(selected("pdf-click 1 103 297 3"), "Hello wide world");
+    // A click elsewhere ends it, one with Shift moves its end.
+    assert_eq!(selected("pdf-click 1 103 297 2\npdf-click 1 300 100 1"), Value::Null);
+    assert_eq!(selected("pdf-drag 1 98 297 1 146 297\npdf-click 1 193 297 1 shift"), "Hello wide");
+    assert_eq!(selected("pdf-click 1 400 100 1"), Value::Null);
+    assert_eq!(selected("focus-content\npress-select-all"), "Hello wide world\nsecond line\nHello again\n");
+    // What is copied is plain text, also of pages that were never on show.
+    assert_eq!(run("focus-content\npress-select-all\npdf-copy")["clipboard_text"], "Hello wide world\nsecond line\nHello again\n");
+    assert_eq!(run("pdf-copy")["clipboard_text"], Value::Null);
+    // It survives zoom and scrolling, but not another file.
+    assert_eq!(selected("pdf-click 1 103 297 2\nzoom in\npdf-scroll 1\npdf-scroll 0"), "Hello");
+    assert_eq!(selected("pdf-click 1 103 297 2\nopen b.md\nactivate a.pdf"), Value::Null);
+}
+
+#[test]
+fn text_on_turned_and_cut_pages_is_where_it_looks() {
+    let text = "Hello wide world";
+    let cut = "/CropBox[50 50 550 700]";
+    let turned = format!("{cut}/Rotate 270");
+    let pages = [(text, "/Rotate 90"), (text, "/Rotate 180"), (text, cut), (text, turned.as_str())];
+    let folder = Folder::new(&[("a.pdf", &text_pdf(&pages))]);
+    for (page, x, y) in [(1, 505, 105), (2, 493, 505), (3, 57, 195), (4, 195, 443)] {
+        let s = folder.drive(&format!("resize 1000 700\nopen a.pdf\npdf-page {page}\npdf-click {page} {x} {y} 2"));
+        assert_eq!(s["pdf"]["selected"], "Hello", "page {page}");
+        // The mark is around the point that was clicked.
+        let area: Vec<f64> = serde_json::from_value(s["pdf"]["marked"][0].clone()).unwrap();
+        let (x, y) = (f64::from(x), f64::from(y));
+        assert!(area[0] < x && x < area[2] && area[1] < y && y < area[3], "page {page}: {area:?}");
+    }
+}
+
+#[test]
+fn what_is_selected_in_a_pdf_is_marked_on_screen() {
+    let folder = book();
+    let s = folder.drive("resize 1000 700\nopen a.pdf\npdf-click 1 103 297 2\nwait 600");
+    // Where the letters are on screen, and where the color is.
+    let (word, color) = (&s["pdf"]["marked_on_screen"], &s["pdf"]["color_on_screen"]);
+    for i in 0..4 {
+        let (word, color) = (word[i].as_f64().unwrap(), color[i].as_f64().unwrap());
+        assert!((word - color).abs() <= 2.0, "{word} {color} ({i})");
+    }
+    // At rest there is only the picture, and Apple's part is gone.
+    assert_eq!((s["pdf"]["is_document_open"].as_bool(), s["pdf"]["is_text_open"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(folder.drive("open a.pdf\nwait 600")["pdf"]["has_read_text"], false);
+}
+
+#[test]
+fn a_pdf_can_be_searched() {
+    let folder = book();
+    let run = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\nfind\nfind-type {script}"));
+    let count = |s: &Value| (s["find"]["label"].as_str().unwrap().to_owned(), s["pdf"]["page"].as_u64().unwrap());
+    let s = run("hello\nwait-find");
+    assert_eq!((count(&s), s["find"]["on_screen"].as_bool(), s["focus"].as_str()), (("1 of 2".to_owned(), 1), Some(true), Some("find")));
+    let s = run("hello\nwait-find\nfind-key down");
+    assert_eq!((count(&s).0.as_str(), s["find"]["on_screen"].as_bool(), s["pdf"]["y"].as_f64().unwrap() > 300.0), ("2 of 2", Some(true), true));
+    // Around at both ends.
+    assert_eq!(count(&run("hello\nwait-find\nfind-key down\nfind-key down")).0, "1 of 2");
+    assert_eq!(count(&run("hello\nwait-find\nfind-key up")).0, "2 of 2");
+    // Lines end where the page does, not the sentence.
+    assert_eq!(count(&run("WORLD second\nwait-find")).0, "1 of 1");
+    assert_eq!(count(&run("nowhere\nwait-find")).0, "No results");
+    assert_eq!(count(&run("hello\nwait-find\nfind-type again\nwait-find")).0, "1 of 1");
+    // The match is selected afterwards, and nothing else is kept.
+    let s = run("again\nwait-find\nfind-key escape\nwait 600");
+    assert_eq!((s["pdf"]["selected"].as_str(), s["pdf"]["has_read_text"].as_bool(), s["focus"].as_str()), (Some("again"), Some(false), Some("page")));
+    // What is selected is what to look for, and Find Next goes on from there.
+    let s = folder.drive("resize 1000 700\nopen a.pdf\npdf-click 1 103 297 2\nfind\nwait-find");
+    assert_eq!((s["find"]["query"].as_str(), count(&s).0.as_str()), (Some("Hello"), "1 of 2"));
+    let s = folder.drive("resize 1000 700\nopen a.pdf\npdf-click 1 103 297 2\nfind\nwait-find\nfind-key escape\nfind-next\nwait-find");
+    assert_eq!((count(&s).0.as_str(), s["find"]["page"].as_u64()), ("2 of 2", Some(2)));
+    // Another file and back, with the bar open.
+    let s = run("hello\nwait-find\nopen b.md\nactivate a.pdf\nwait-find");
+    assert_eq!(count(&s).0, "1 of 2");
+}
+
+#[test]
+fn searching_a_long_pdf_starts_at_the_page_on_show() {
+    let texts: Vec<String> = (1..=140).map(|i| format!("Page {i}{}", if i % 70 == 0 { " treasure" } else { "" })).collect();
+    let pages: Vec<_> = texts.iter().map(|t| (t.as_str(), "")).collect();
+    let folder = Folder::new(&[("a.pdf", &text_pdf(&pages)), ("new", &text_pdf(&pages[..80]))]);
+    let run = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\n{script}"));
+    let at = |s: &Value| (s["find"]["label"].as_str().unwrap().to_owned(), s["find"]["page"].as_u64().unwrap(), s["find"]["on_screen"].as_bool().unwrap());
+    assert_eq!(at(&run("find\nfind-type treasure\nwait-find")), ("1 of 2".to_owned(), 70, true));
+    assert_eq!(at(&run("pdf-scroll 0.6\nfind\nfind-type treasure\nwait-find")), ("2 of 2".to_owned(), 140, true));
+    assert_eq!(at(&run("pdf-scroll 1\nfind\nfind-type page 1\nwait-find")).1, 140);
+    // Nothing from there to the end, so it starts over.
+    assert_eq!(at(&run("pdf-scroll 0.8\nfind\nfind-type page 70\nwait-find")), ("1 of 1".to_owned(), 70, true));
+    assert_eq!(at(&run("find\nfind-type page\nwait-find")).0, "1 of 140");
+    // The file changes while the bar is open.
+    let s = run("find\nfind-type treasure\nwait-find\ncopy-over new a.pdf\nwait 700\nwait-find");
+    assert_eq!((s["find"]["label"].as_str(), s["pdf"]["pages"].as_u64()), (Some("1 of 1"), Some(80)));
+}
+
+#[test]
+fn a_pdf_of_pictures_says_that_there_is_no_text() {
+    let folder = Folder::new(&[("a.pdf", &pdf(&[(600, 800, RED, ""); 3]))]);
+    let s = folder.drive("open a.pdf\nfind\nfind-type a\nwait-find");
+    assert_eq!(s["find"]["label"], "No text");
+    let s = folder.drive("open a.pdf\npdf-drag 1 50 50 1 300 300");
+    assert_eq!((&s["pdf"]["selected"], s["notice"].as_str()), (&Value::Null, Some("This page is a picture, without text to select")));
+    // A click alone means nothing.
+    assert_eq!(folder.drive("open a.pdf\npdf-click 1 50 50 1")["notice"], Value::Null);
+}
+
+#[test]
+fn links_in_a_pdf_can_be_clicked() {
+    let link = |top: u32, action: &str| format!("<</Type/Annot/Subtype/Link/Rect[100 {} 300 {}]{action}>>", 780 - top, 800 - top);
+    let links = [
+        link(100, "/A<</S/URI/URI(https://example.com/a?b=c)>>"),
+        link(150, "/Dest[5 0 R/XYZ 0 500 0]"),
+        link(200, "/A<</S/GoTo/D[5 0 R/Fit]>>"),
+        link(250, "/A<</S/URI/URI(notes/b.md)>>"),
+        link(350, "/A<</S/Launch/F(/System/Applications/Calculator.app)>>"),
+        link(400, "/A<</S/JavaScript/JS(app.alert\\(1\\))>>"),
+    ];
+    let page = ("Hello wide world", &*format!("/Annots[{}]", links.concat()));
+    let folder = Folder::new(&[("a.pdf", &text_pdf(&[page, ("two", ""), ("three", "")])), ("notes/b.md", "text")]);
+    let run = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\n{script}"));
+    let s = run("pdf-click 1 150 110 1");
+    assert_eq!(s["opened_outside"], serde_json::json!(["https://example.com/a?b=c"]));
+    // To a height on a page, and to a whole page.
+    assert_eq!(run("pdf-click 1 150 160 1")["pdf"]["top_of_page"], serde_json::json!([2, 300]));
+    assert_eq!(run("pdf-click 1 150 210 1")["pdf"]["top_of_page"], serde_json::json!([2, 0]));
+    assert_eq!(names(&run("pdf-click 1 150 260 1")), ["a.pdf", "b.md"]);
+    // These could run something.
+    for y in [360, 410] {
+        let s = run(&format!("pdf-click 1 150 {y} 1"));
+        assert_eq!((s["opened_outside"].as_array().unwrap().len(), names(&s).len(), s["pdf"]["y"].as_f64()), (0, 1, Some(0.0)));
+    }
+    // Selecting across a link does not follow it, and neither does a click beside it.
+    for script in ["pdf-drag 1 150 110 1 250 115", "pdf-click 1 90 110 1", "pdf-click 1 150 110 2"] {
+        let count = run(script)["opened_outside"].as_array().unwrap().len();
+        assert_eq!(count, usize::from(script.ends_with('2')), "{script}");
+    }
+    let pointer = |x: u32, y: u32| run(&format!("pdf-hover 1 {x} {y}"))["pdf"]["pointer"].as_str().unwrap().to_owned();
+    assert_eq!((pointer(150, 110), pointer(150, 300), pointer(0, 300)), ("link".to_owned(), "text".to_owned(), "text".to_owned()));
+}
+
+#[test]
+fn a_pdf_that_forbids_copying_is_respected() {
+    let folder = Folder::new(&[]);
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/no-copying.pdf"), folder.path("a.pdf")).unwrap();
+    let s = folder.drive("open a.pdf\nfocus-content\npress-select-all\npdf-copy");
+    assert_eq!((&s["clipboard_text"], s["notice"].as_str()), (&Value::Null, Some("This PDF does not allow copying")));
 }

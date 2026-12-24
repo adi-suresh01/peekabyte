@@ -16,6 +16,7 @@ mod md_view;
 mod memory;
 mod menu;
 mod page;
+mod pdf_text;
 mod pdf_view;
 mod picture;
 mod quickopen_panel;

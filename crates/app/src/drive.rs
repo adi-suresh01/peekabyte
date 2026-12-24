@@ -14,8 +14,8 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_quartz_core::CALayer;
-use objc2_foundation::{NSArray, NSDictionary, NSRange, NSTimer};
-use wisp_core::theme::{Appearance, theme};
+use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRange, NSTimer};
+use wisp_core::theme::{Appearance, PAPER_SELECTION, Rgba, theme};
 
 use crate::AppDelegate;
 use crate::image_view::ImageView;
@@ -142,6 +142,7 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "find-replace" => window.find(true),
         "find-type" => {
             let started = Instant::now();
+            set(&|d| d.searched = Some(started));
             window.find_bar().type_query(arg);
             set(&|d| d.find_time = started.elapsed());
         }
@@ -187,10 +188,61 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             window.with_pdf(|p| p.scroll_by(arg.parse().expect("takes points")));
             set(&|d| d.most = d.most.max(crate::memory::footprint()));
         }
+        // Under load, the window can take a while to appear.
+        "wait-drawn" => {
+            let mut is_drawn = false;
+            window.with_pdf(|p| is_drawn = p.is_drawn());
+            if !is_drawn {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            }
+        }
+        "pdf-page" => window.with_pdf(|p| p.go_to_page(arg.parse().expect("takes the number of a page"))),
         "pdf-time" => window.with_pdf(PdfView::time_again),
         "pdf-scroll" => {
             window.with_pdf(|p| p.scroll_to(arg.parse().expect("takes a share")));
             set(&|d| d.most = d.most.max(crate::memory::footprint()));
+        }
+        // From one point of a page to another, with some stops between.
+        "pdf-drag" => {
+            let at: Vec<f32> = arg.split(' ').map(|n| n.parse().expect("takes numbers")).collect();
+            let point = |i: usize| window.pdf_point(at[i] as usize, at[i + 1], at[i + 2]);
+            let (from, to) = (point(0), point(3));
+            window.mouse("down", from, 1, false);
+            for step in 1..=4 {
+                let share = f64::from(step) / 4.0;
+                let on_the_way = |a: f64, b: f64| a + (b - a) * share;
+                window.mouse("drag", NSPoint::new(on_the_way(from.x, to.x), on_the_way(from.y, to.y)), 1, false);
+            }
+            window.mouse("up", to, 1, false);
+        }
+        // Page, place, and how many clicks.
+        "pdf-click" | "pdf-hover" => {
+            let mut at = arg.split(' ').map_while(|n| n.parse::<f32>().ok());
+            let mut next = || at.next().expect("takes a page and a place");
+            let point = window.pdf_point(next() as usize, next(), next());
+            if command == "pdf-hover" {
+                return window.mouse("move", point, 0, false);
+            }
+            for click in 1..=next() as isize {
+                window.mouse("down", point, click, arg.ends_with("shift"));
+                window.mouse("up", point, click, arg.ends_with("shift"));
+            }
+        }
+        "pdf-copy" => {
+            // As with `copy-all`.
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            window.with_pdf(|p| p.copy_to(&board));
+            let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+            set(&|d| d.clipboard = text.clone());
+        }
+        "press-select-all" => window.perform(sel!(selectAll:)),
+        "wait-find" => {
+            set(&|d| d.most = d.most.max(crate::memory::footprint()));
+            if window.is_finding() {
+                set(&|d| d.commands.push_front(line.to_owned()));
+            } else {
+                set(&|d| d.find_time = d.searched.map_or(d.find_time, |t| t.elapsed()));
+            }
         }
         // Opens every PDF named in a list, and draws the start, middle and end.
         "pdf-all" => {
@@ -355,6 +407,9 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let row = if width > 0 { &pixels[pixels.len() / width / 2 * width..][..width] } else { &[] };
             let mark = theme().find_match;
             state["find"]["marked"] = pixels.contains(&u32::from_le_bytes([mark.0, mark.1, mark.2, mark.3])).into();
+            if state["pdf"].is_object() {
+                state["pdf"]["color_on_screen"] = serde_json::json!(edges_of(&pixels, width, PAPER_SELECTION));
+            }
             state["lines_across"] = (1..row.len()).filter(|x| row[*x] != row[x - 1]).collect();
             // Near the left and right edge, clear of the scroll bar.
             let hex = |x: usize| row.get(x).map(|p| p.to_le_bytes()).map(|[r, g, b, _]| format!("{r:02x}{g:02x}{b:02x}"));
@@ -376,6 +431,25 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
         "quit" => NSApplication::sharedApplication(app.mtm()).terminate(None),
         other => panic!("unknown driver command: {other}"),
     }
+}
+
+/// Left, bottom, right and top of where a color lies over white, counted from the
+/// bottom left.
+fn edges_of(pixels: &[u32], width: usize, wanted: Rgba) -> Option<[usize; 4]> {
+    let is_close = |p: u32| {
+        let part = |own: u8, i: usize| {
+            // Over white paper.
+            let mixed = (u32::from(own) * u32::from(wanted.3) + 255 * (255 - u32::from(wanted.3))) / 255;
+            mixed.abs_diff(u32::from(p.to_le_bytes()[i])) <= 2
+        };
+        part(wanted.0, 0) && part(wanted.1, 1) && part(wanted.2, 2)
+    };
+    let height = pixels.len() / width.max(1);
+    let places = pixels.iter().enumerate().filter(|(_, p)| is_close(**p)).map(|(i, _)| (i % width, height - i / width));
+    places.fold(None, |edges: Option<[usize; 4]>, (x, y)| {
+        let [left, low, right, high] = edges.unwrap_or([x, y - 1, x + 1, y]);
+        Some([left.min(x), low.min(y - 1), right.max(x + 1), high.max(y)])
+    })
 }
 
 fn click_button(view: &NSView, action: Sel) {
