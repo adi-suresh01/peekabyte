@@ -905,6 +905,24 @@ mod tests {
     }
 
     #[test]
+    fn details_of_a_pull_request_are_rows_too() {
+        // As `gh pr view` prints it for other programs.
+        let text = "title:\tAdd a flag: --quiet\nstate:\tMERGED\nassignees:\t\nauto-merge:\tdisabled\n--\n## Why\n\nIt is loud.\n";
+        let doc = parse(text);
+        let row = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        let rows = vec![row("title", "Add a flag: --quiet"), row("state", "MERGED"), row("auto-merge", "disabled")];
+        assert_eq!(doc.blocks[0].kind, BlockKind::Frontmatter(rows));
+        assert_eq!(&text[doc.blocks[0].src.clone()], text.split("## Why").next().unwrap());
+        assert!(matches!(&doc.blocks[1].kind, BlockKind::Heading { level: 2, slug, .. } if slug == "why"));
+        // Without a description, and with the line ends of Windows.
+        assert!(matches!(&parse("title:\tA\r\n--\r\n").blocks[..], [Block { kind: BlockKind::Frontmatter(rows), .. }] if rows.len() == 1));
+        // Everything else stays what it was.
+        for other in ["title:\tA\nstate:\tB\n", "title: A\n--\n", "title:\tA\nsome words\n--\n", "Title\n--\n", "note:\tA\n--\n"] {
+            assert!(!matches!(parse(other).blocks[0].kind, BlockKind::Frontmatter(_)), "{other}");
+        }
+    }
+
+    #[test]
     fn rules_are_not_frontmatter() {
         assert_eq!(kind("---\n\ntext", 0), BlockKind::Rule);
         assert_eq!(kind("---\n\ntext\n\n---\n\nmore", 0), BlockKind::Rule);

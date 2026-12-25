@@ -38,7 +38,7 @@ Then, in a terminal:
 md .            # open a folder
 md notes.md     # open a file
 md              # bring back what was open last
-gh pr view | md # show what another command prints, as a page
+gh pr view | md # read a pull request, or whatever else a command prints, as a page
 ```
 
 Text from another command opens once the command is done. If it has no markdown in it,

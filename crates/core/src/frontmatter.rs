@@ -1,7 +1,11 @@
-//! The block of settings between `---` lines at the start of a file.
+//! The block of settings between `---` lines at the start of a file, and the details that
+//! `gh` puts before the text of a pull request or an issue.
 
 /// Returns the settings and where the rest of the file starts.
 pub fn split(src: &str) -> Option<(Vec<(String, String)>, usize)> {
+    if src.starts_with("title:\t") {
+        return details(src);
+    }
     let mut lines = src.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end() != "---" {
@@ -23,6 +27,23 @@ pub fn split(src: &str) -> Option<(Vec<(String, String)>, usize)> {
         return None;
     }
     Some((rows(&body), len))
+}
+
+/// Lines of a name, a tab and what it is, up to a line with `--`. Those with nothing to
+/// tell are left out.
+fn details(src: &str) -> Option<(Vec<(String, String)>, usize)> {
+    let (mut rows, mut len) = (Vec::new(), 0);
+    for line in src.split_inclusive('\n') {
+        len += line.len();
+        if line.trim_end() == "--" {
+            return Some((rows, len));
+        }
+        let (key, value) = line.split_once(":\t").filter(|(k, _)| k.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))?;
+        if !value.trim().is_empty() {
+            rows.push((key.to_owned(), value.trim().to_owned()));
+        }
+    }
+    None
 }
 
 fn key(line: &str) -> Option<(&str, &str)> {

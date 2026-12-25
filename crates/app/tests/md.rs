@@ -136,6 +136,8 @@ fn markdown_becomes_a_page_and_lines_stay_lines() {
         "Look\nat [this](https://example.com)",
         "Some **bold** words\nhere",
         "Run\n```\nls\n```",
+        // A pull request without a description.
+        "title:\tAdd a flag\nstate:\tMERGED\n--\n",
         // Nothing gets lost here, although nothing says that it is markdown.
         "One sentence.",
         "One paragraph.\n\nAnother one.\n",

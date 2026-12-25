@@ -39,6 +39,8 @@ if [ "$*" = - ] || { [ $# = 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; 
   end=$(LC_ALL=C awk '
     NF && !first { first = substr($1, 1, 1) }
     /^@@ .* @@/ { diff = 1 }
+    # The details of a pull request or an issue, from gh.
+    NR == 1 && /^title:\t/ { page = 1 }
     /^ ? ? ?(##*|[-*+]|[0-9]+[.)]) / || /^ ? ? ?(```|~~~)/ || /\]\(/ || /\*\*[^ *][^*]*\*\*/ { page = 1 }
     /^ ? ? ?\|?[ :]*--+[ :]*\|[-|: ]*$/ { page = 1 }
     NF && before { lines = 1 }
