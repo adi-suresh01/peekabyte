@@ -77,6 +77,33 @@ costs. Where nothing is said about VS Code, Peekabyte does the same.
   that macOS guards. Other places could make macOS ask for permission or connect to
   another computer.
 
+## What changed
+
+- Only files that were opened before get a dot. New files do not, because in a large
+  project there would be too many.
+- One is looking at a file while its window has the keyboard. Until then, a change stays
+  marked as new. While one is looking, more changes are added to the bars. After that,
+  only what is newer counts.
+- Bars stay as long as the tab is open, or until something newer comes in while one is
+  away. What one writes oneself gets none.
+- Parts are compared by what the page shows. Breaking lines elsewhere, moving a paragraph
+  or lining up a table is not a change.
+- What was taken out can't be marked, because the old text is not kept. If that is all
+  that happened, a message says so.
+- Raw text, code, images and PDFs get a dot in the sidebar but no bars.
+- A file that keeps its length and its date counts as unchanged without being read.
+- Bars are layers with one color. Drawn into the page, they took 4 MB more at rest and 18
+  more at most, because macOS stores strips in twice the size once they have color.
+
+## Text from the terminal and copying with source
+
+- `md` waits for the other command to end. It does not show text as it comes in.
+- Text is a page if it has marks of markdown, or if no two lines follow each other, so
+  that nothing is lost. Everything else would run together on a page. JSON and diffs get
+  their own endings.
+- On a page, the lines that are copied along are those of whole paragraphs, list items,
+  tables and blocks of code. In raw text they are exact. A PDF has page numbers.
+
 ## Drawings
 
 - Mermaid is laid out by the `mermaid-svg` library in a program of its own,

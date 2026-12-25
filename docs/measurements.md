@@ -286,3 +286,19 @@ time: windows that cover each other take less. The 143 MB were not reached in a 
 Screenshots of both versions were compared in ten situations: selected text, search
 marks, both themes, zoom, a smaller window, raw text and back, tables and diagrams. The
 pages are the same in all of them, apart from differences of at most 2 in 255 in one.
+
+## What changed since one last looked
+
+The document from above with its 40 diagrams, in MB, before and with this feature. This is
+the most it can take: 1,000 files are remembered, and 382 bars mark half of the document
+as new. Two runs each, one at a time.
+
+| | Before | With it |
+|---|---|---|
+| At rest | 30.8 and 31.0 | 31.5 and 31.7 |
+| At most, with 18 fast flicks down and up | 46.9 and 47.0 | 47.7 and 47.7 |
+| 2 seconds after that | 33.4 and 33.7 | 34.7 and 34.8 |
+
+On disk, the list of 1,000 files takes 136 KB, and the prints of this document 6 KB.
+Launch takes 156 ms, a file of 32 KB 29 ms and one of 533 KB 357 ms.
+With the 1,000 files, launching straight into this document takes 275 ms, and took 272.

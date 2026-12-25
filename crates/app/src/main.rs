@@ -1,6 +1,7 @@
 //! Peekabyte: a lightweight markdown viewer for macOS.
 
 mod alert;
+mod bars;
 mod decode;
 mod drawings;
 mod download;

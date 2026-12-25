@@ -11,7 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString};
 
-use crate::layout::TextLayout;
+use crate::bars::Bars;
 use crate::render::{CELL_END, MARKER_START, SOURCE, TableFit};
 use crate::strips::Strips;
 
@@ -22,6 +22,7 @@ pub struct State {
     on_link: RefCell<Option<LinkHandler>>,
     tables: RefCell<Vec<TableFit>>,
     strips: Strips,
+    bars: Bars,
     /// Whether a strip is being drawn. Nothing else should draw the page.
     is_painting: Cell<bool>,
 }
@@ -60,13 +61,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, area: NSRect) {
             if self.ivars().is_painting.get() {
-                // What draws the text leaves only the place of the text open for drawing.
-                NSGraphicsContext::saveGraphicsState_class();
                 let () = unsafe { msg_send![super(self), drawRect: area] };
-                NSGraphicsContext::restoreGraphicsState_class();
-                if let Some(layout) = unsafe { self.layoutManager() }.and_then(|l| l.downcast::<TextLayout>().ok()) {
-                    layout.draw_bars(area, self.textContainerOrigin());
-                }
             }
         }
 
@@ -160,7 +155,9 @@ impl PageView {
 
     fn cover(&self) {
         if let Some(scroll) = self.enclosingScrollView() {
-            self.ivars().strips.cover(self, scroll.contentView().bounds());
+            let seen = scroll.contentView().bounds();
+            self.ivars().strips.cover(self, seen);
+            self.ivars().bars.cover(self, seen);
         }
     }
 
@@ -168,6 +165,16 @@ impl PageView {
     pub fn calm_down(&self) {
         self.ivars().strips.stop_waiting();
         self.cover();
+    }
+
+    /// Puts bars next to pieces of the text, given by their start and length.
+    pub fn set_bars(&self, pieces: Vec<(u32, u32)>) {
+        self.ivars().bars.set(self, pieces);
+        self.cover();
+    }
+
+    pub fn bars(&self) -> Vec<(u32, u32)> {
+        self.ivars().bars.pieces()
     }
 
     /// Lets go of what is drawn.
@@ -213,6 +220,7 @@ impl PageView {
         let (layout, container) = self.layout();
         layout.ensureLayoutForTextContainer(&container);
         self.sizeToFit();
+        self.ivars().bars.place(self);
         // Another document may be just as high.
         self.cover();
     }

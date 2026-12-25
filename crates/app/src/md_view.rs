@@ -19,8 +19,6 @@ use peekabyte_core::theme::theme;
 
 use crate::drawings::Drawings;
 use crate::images::Images;
-#[cfg(feature = "drive")]
-use crate::layout::{BAR_GAP, BAR_WIDTH};
 use crate::layout::TextLayout;
 use crate::page::{PageView, rect_of, reveal, scroll_to_char, top_char};
 pub use crate::render::Named;
@@ -126,7 +124,7 @@ impl MdView {
     /// Shows a page whose source has these `parts`.
     pub fn show(&self, rendered: Rendered, parts: &[Part]) {
         self.layout.set_marks(Vec::new(), 0);
-        self.layout.set_bars(Vec::new());
+        self.page.set_bars(Vec::new());
         self.page.set_tables(rendered.tables);
         self.storage.setAttributedString(&rendered.text);
         #[cfg(feature = "drive")]
@@ -150,16 +148,13 @@ impl MdView {
             }
             was_new = *is_new;
         }
-        if bars != self.layout.bars() {
-            self.layout.set_bars(bars);
-            self.page.setNeedsDisplay(true);
-        }
+        self.page.set_bars(bars);
     }
 
     /// Goes to the next bar that is out of sight, or to the one before. Starts over at
     /// the end.
     pub fn step_news(&self, by: isize) {
-        let bars = self.layout.bars();
+        let bars = self.page.bars();
         let seen = self.page.visibleRect();
         let place = |bar: &&(u32, u32)| rect_of(&self.page, (bar.0, 1));
         let is_below = |bar: &&(u32, u32)| place(bar).is_some_and(|r| r.max().y > seen.max().y);
@@ -232,7 +227,7 @@ impl MdView {
     /// Drops the document, so a hidden or empty view holds no content.
     pub fn clear(&self) {
         self.layout.set_marks(Vec::new(), 0);
-        self.layout.set_bars(Vec::new());
+        self.page.set_bars(Vec::new());
         self.page.set_tables(Vec::new());
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
@@ -313,19 +308,19 @@ impl MdView {
     pub fn news(&self) -> Vec<String> {
         let text = self.page.string();
         let piece = |(start, len): (u32, u32)| text.substringWithRange(NSRange::new(start as usize, len as usize)).to_string();
-        self.layout.bars().into_iter().map(|b| piece(b).replace(['\t', '\u{200b}'], "").replace("\u{2022}", "\u{2022} ").trim().to_owned()).collect()
+        self.page.bars().into_iter().map(|b| piece(b).replace(['\t', '\u{200b}'], "").replace("\u{2022}", "\u{2022} ").trim().to_owned()).collect()
     }
 
     /// Where bars are in the window, from its left.
     pub fn bar_x(&self) -> f64 {
-        self.page.convertPoint_toView(NSPoint::new(SIDE_PADDING - BAR_GAP - BAR_WIDTH / 2.0, 0.0), None).x
+        self.page.convertPoint_toView(NSPoint::new(crate::bars::Bars::x(&self.page), 0.0), None).x
     }
 
     /// Which of the bars can be seen.
     pub fn news_on_screen(&self) -> Vec<usize> {
         let seen = self.page.visibleRect();
         let is_seen = |bar: &(u32, u32)| rect_of(&self.page, (bar.0, 1)).is_some_and(|r| r.origin.y < seen.max().y && r.max().y > seen.origin.y);
-        self.layout.bars().iter().enumerate().filter(|(_, b)| is_seen(b)).map(|(i, _)| i).collect()
+        self.page.bars().iter().enumerate().filter(|(_, b)| is_seen(b)).map(|(i, _)| i).collect()
     }
 
     /// Each file that the document names, as written, and what is known of it.

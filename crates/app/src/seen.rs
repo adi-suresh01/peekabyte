@@ -77,7 +77,16 @@ pub fn is_changed(path: &Path, is_folder: bool) -> bool {
 
 /// Finds out which of these files are different from how they were seen.
 pub fn check(paths: &[PathBuf]) {
-    let files = with(|seen, _| paths.iter().filter_map(|p| seen.get(p).cloned()).collect::<Vec<_>>()).unwrap_or_default();
+    check_all(with(|seen, _| paths.iter().filter_map(|p| seen.get(p).cloned()).collect()));
+}
+
+/// The same for all files in a folder.
+pub fn check_folder(folder: &Path) {
+    check_all(with(|seen, _| seen.inside(folder).cloned().collect()));
+}
+
+fn check_all(files: Option<Vec<SeenFile>>) {
+    let files = files.unwrap_or_default();
     if files.is_empty() {
         return;
     }
@@ -91,6 +100,10 @@ fn checked(found: Vec<(Now, SeenFile)>) {
     let is_different = with(|seen, changed| {
         let mut is_different = false;
         for (now, file) in found {
+            // Most are like this, and looking up each in a long list takes time.
+            if now == Now::Same && !changed.contains(&file.path) {
+                continue;
+            }
             // It may have been looked at in the meantime.
             if seen.get(&file.path) != Some(&file) {
                 continue;

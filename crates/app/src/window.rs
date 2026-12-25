@@ -452,7 +452,7 @@ impl Window {
         self.watcher.borrow_mut().set_root(&path);
         self.update_watcher();
         // Some may have changed while the app was closed.
-        seen::check(&seen::inside(&path));
+        seen::check_folder(&path);
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         self.ns.setTitle(&NSString::from_str(&name));
         self.update_welcome();

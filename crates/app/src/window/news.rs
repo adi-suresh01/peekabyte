@@ -5,10 +5,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use peekabyte_core::changes::{Part, Prints, Reading, prints};
+use peekabyte_core::changes::{Part, Prints, Reading, parts, prints};
 use peekabyte_core::files::{self, FileStamp};
 use peekabyte_core::kind::FileKind;
 use peekabyte_core::markdown;
+use peekabyte_core::seen::date;
 use peekabyte_core::tabs::TabId;
 
 use super::{Window, kind_by_name};
@@ -63,7 +64,7 @@ impl Window {
         let path = real_path(path);
         // Large files take a moment to read.
         if !seen::is_same(&path) {
-            let date = peekabyte_core::seen::date(&path);
+            let date = date(&path);
             self.arrived(&[], files::stamp(&path).ok().map(|s| (s, date)), false);
         }
     }
@@ -113,7 +114,7 @@ impl Window {
         if self.editor.borrow().is_some() || self.image.borrow().is_some() || self.pdf.borrow().is_some() || !self.news.is_untold.replace(false) {
             return;
         }
-        match self.md.layout().bars().len() {
+        match self.md.page().bars().len() {
             0 => {
                 let shown = self.news.shown.borrow();
                 let readings = self.news.readings.borrow();
@@ -128,7 +129,7 @@ impl Window {
 
     /// They saved this file, which now has the text they wrote.
     pub(super) fn wrote(&self, id: TabId, path: &Path, text: &str, stamp: FileStamp) {
-        let parts = if kind_by_name(path) == FileKind::Markdown { peekabyte_core::changes::parts(&markdown::parse(text)) } else { Vec::new() };
+        let parts = if kind_by_name(path) == FileKind::Markdown { parts(&markdown::parse(text)) } else { Vec::new() };
         let prints = prints(&parts);
         if let Some(reading) = self.news.readings.borrow_mut().get_mut(&id) {
             reading.edit(&prints);

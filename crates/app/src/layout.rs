@@ -1,5 +1,5 @@
-//! Lays out text, and draws what lies behind it, the background of inline code and the
-//! marks on what was found, and next to it, the bars at what is new.
+//! Lays out text, and draws what lies behind it: the background of inline code
+//! and the marks on what was found.
 
 use std::cell::{Cell, RefCell};
 
@@ -12,18 +12,12 @@ use peekabyte_core::theme::theme;
 
 use crate::render::color;
 
-/// The bars next to what is new: how wide, and how far from the text.
-pub const BAR_WIDTH: f64 = 3.0;
-pub const BAR_GAP: f64 = 11.0;
-
 #[derive(Default)]
 pub struct Marks {
     /// Start and length of each piece, in UTF-16 units and in order.
     pieces: RefCell<Vec<(u32, u32)>>,
     /// The one that stands out.
     current: Cell<usize>,
-    /// Start and length of each piece with a bar next to it, in order.
-    bars: RefCell<Vec<(u32, u32)>>,
     /// Whether any of the text was drawn since it was set.
     #[cfg(feature = "drive")]
     has_drawn: Cell<bool>,
@@ -78,16 +72,6 @@ impl TextLayout {
         self.ivars().current.set(current);
     }
 
-    /// Puts bars next to pieces of the text. As with marks, the caller has the view
-    /// drawn again.
-    pub fn set_bars(&self, pieces: Vec<(u32, u32)>) {
-        *self.ivars().bars.borrow_mut() = pieces;
-    }
-
-    pub fn bars(&self) -> Vec<(u32, u32)> {
-        self.ivars().bars.borrow().clone()
-    }
-
     #[cfg(feature = "drive")]
     pub fn has_drawn(&self) -> &Cell<bool> {
         &self.ivars().has_drawn
@@ -114,28 +98,6 @@ impl TextLayout {
         let pieces = self.ivars().pieces.borrow();
         let i = pieces.partition_point(|p| (p.0 as usize) < place);
         if i < pieces.len() { i } else { 0 }
-    }
-
-    /// Draws the bars in one part of a page, whose text starts at `origin`. The page
-    /// calls this, because what is drawn here with the text ends where that does.
-    pub fn draw_bars(&self, area: NSRect, origin: NSPoint) {
-        let bars = self.ivars().bars.borrow();
-        let Some(container) = self.textContainers().firstObject().filter(|_| !bars.is_empty()) else { return };
-        let area = NSRect::new(NSPoint::new(0.0, area.origin.y - origin.y), NSSize::new(container.size().width, area.size.height));
-        let glyphs = self.glyphRangeForBoundingRect_inTextContainer(area, &container);
-        let chars = unsafe { self.characterRangeForGlyphRange_actualGlyphRange(glyphs, std::ptr::null_mut()) };
-        let (from, to) = (chars.location, chars.location + chars.length);
-        let first = bars.partition_point(|b| (b.0 + b.1) as usize <= from);
-        color(theme().changed).set();
-        for (start, len) in bars[first..].iter().take_while(|b| (b.0 as usize) < to) {
-            let piece = NSRange::new(*start as usize, *len as usize);
-            let lines = unsafe { self.glyphRangeForCharacterRange_actualCharacterRange(piece, std::ptr::null_mut()) };
-            // This does not include the space below the last line.
-            let r = self.boundingRectForGlyphRange_inTextContainer(lines, &container);
-            let place = NSPoint::new(origin.x - BAR_GAP - BAR_WIDTH, r.origin.y + origin.y);
-            let bar = NSRect::new(place, NSSize::new(BAR_WIDTH, r.size.height));
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bar, BAR_WIDTH / 2.0, BAR_WIDTH / 2.0).fill();
-        }
     }
 
     /// Draws the marks among `glyphs`.

@@ -24,7 +24,11 @@ This puts `Peekabyte.app` in `~/Applications` and the `md` command in
 md .            # open a folder
 md notes.md     # open a file
 md              # bring back what was open last
+gh pr view | md # show what another command prints, as a page
 ```
+
+Text from another command opens once the command is done. If it has no markdown in it,
+such as a list of files or a log, it opens as plain text and keeps its lines.
 
 To open markdown files with a double click, choose Get Info on one in Finder,
 pick Peekabyte under "Open with", and click "Change All". The app never makes itself
@@ -45,6 +49,8 @@ the default.
 | Cmd+G, Cmd+Shift+G | Next and previous match, also without the bar |
 | Cmd+Option+F | Find and replace, in raw text |
 | Escape | Put find and its marks away |
+| Cmd+Shift+C | Copy the selected text with its file and lines on top, as in `notes.md:12-30` |
+| Cmd+Option+Down, Cmd+Option+Up | Next and previous change since you last looked |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, back to normal |
 | Cmd+B, or the button at the top right | Show or hide the sidebar |
 | Cmd+Shift+E | Go to the sidebar |
@@ -59,6 +65,12 @@ open at that line. Those that are not there are crossed out in red, so you see
 where a document is out of date.
 
 ![The line that a document named, in the light theme](docs/screenshots/tabs.png)
+
+When a file changes while you are not looking, say because an AI rewrote it, it gets a
+dot in the sidebar, even if Peekabyte was closed. Open it, and a bar marks each
+paragraph, list item and table row that is new.
+
+![Bars next to what is new, and dots at files that changed](docs/screenshots/changes.png)
 
 Mermaid diagrams and formulas in TeX are drawn right on the page. Click a diagram to
 see it large, then zoom and drag. Escape goes back.
@@ -77,6 +89,11 @@ Cmd+A for everything. Cmd+C copies, Cmd+F finds, and links can be clicked.
   `~/Library/Application Support/Peekabyte` until you save or give up the edits.
 - If another program changes an open file, the page updates by itself. If you
   have unsaved edits, they stay, and saving asks first.
+- To know what changed, Peekabyte remembers the names of the last 1,000 files you opened
+  and a short number for each paragraph, in the same folder. It never stores your text
+  there.
+- Text from another command is kept in a temporary folder that only you can read. macOS
+  clears it after three days without use.
 - The network is used only for images that a markdown file loads over https.
 
 ## Changing the theme
