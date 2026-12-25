@@ -46,7 +46,12 @@ impl Folder {
 
     /// Runs `script` in this folder and returns the state at the end.
     fn drive(&self, script: &str) -> Value {
-        let (status, state) = self.run(script);
+        self.drive_with(&[], script)
+    }
+
+    /// The same, for an app that is started with some files.
+    fn drive_with(&self, files: &[&str], script: &str) -> Value {
+        let (status, state) = self.run_with(files, script);
         assert!(status.success(), "the app failed ({status}): {script}");
         serde_json::from_str(&std::fs::read_to_string(state).unwrap()).unwrap()
     }
@@ -69,6 +74,10 @@ impl Folder {
     }
 
     fn run(&self, script: &str) -> (std::process::ExitStatus, PathBuf) {
+        self.run_with(&[], script)
+    }
+
+    fn run_with(&self, files: &[&str], script: &str) -> (std::process::ExitStatus, PathBuf) {
         let state = self.own("state.json");
         let _ = std::fs::remove_file(&state);
         let commands = self.own("drive");
@@ -77,6 +86,7 @@ impl Folder {
             let _ = std::fs::remove_dir_all(self.own("support"));
         }
         let mut app = Command::new(env!("CARGO_BIN_EXE_peekabyte"))
+            .args(files)
             .current_dir(&self.0)
             // Always, because saving the session also happens while people work.
             .env("PEEKABYTE_SUPPORT_DIR", self.own("support"))
@@ -918,6 +928,32 @@ fn several_windows_come_back() {
     let s = folder.peek();
     let folders: Vec<_> = s["windows"].as_array().unwrap().iter().map(|w| (w["tabs"].as_u64(), w["dirty"].as_bool())).collect();
     assert_eq!(folders, [(Some(1), Some(false)), (Some(1), Some(true))]);
+}
+
+#[test]
+fn starting_with_a_file_brings_the_last_windows_back_too() {
+    let folder = Folder::new(&[("one/a.md", "a"), ("one/b.md", "b"), ("two/c.md", "c"), ("gone/d.md", "d")]).remembering();
+    let windows = |s: &Value| -> Vec<String> {
+        let list = s["windows"].as_array().unwrap();
+        list.iter().map(|w| format!("{} {}", w["folder"].as_str().unwrap_or("none").rsplit('/').next().unwrap(), w["tabs"])).collect()
+    };
+    folder.drive("open-path one/a.md\nopen-path gone/d.md");
+    std::fs::remove_dir_all(folder.path("gone")).unwrap();
+    // The file is in front, and no empty window stands for what is not there any more.
+    let s = folder.drive_with(&["two/c.md"], "wait 50");
+    assert_eq!((windows(&s), names(&s)), (vec!["one 1".to_owned(), "two 1".to_owned()], vec!["c.md"]));
+    // In the window of its folder, next to what was open there.
+    let s = folder.drive_with(&["one/b.md"], "wait 50");
+    assert_eq!((windows(&s), names(&s)), (vec!["two 1".to_owned(), "one 2".to_owned()], vec!["a.md", "b.md"]));
+    assert_eq!(s["active"], folder.path("one/b.md").to_str().unwrap());
+    // Edits that were not saved come back with their window.
+    folder.run("open-path one/a.md\ntoggle\ntype X\nwait 2500\nkill");
+    let s = folder.drive_with(&["two/c.md"], "wait 50");
+    let dirty = |s: &Value| s["windows"].as_array().unwrap().iter().map(|w| w["dirty"].as_bool().unwrap()).collect::<Vec<_>>();
+    assert_eq!((windows(&s), dirty(&s)), (vec!["one 2".to_owned(), "two 1".to_owned()], vec![true, false]));
+    // With nothing to bring back, there is only the file.
+    let new = Folder::new(&[("two/c.md", "c")]);
+    assert_eq!(windows(&new.drive_with(&["two/c.md"], "wait 50")), ["two 1"]);
 }
 
 #[test]

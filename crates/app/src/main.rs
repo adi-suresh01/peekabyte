@@ -74,6 +74,8 @@ pub struct AppState {
     zoom_percent: Cell<i32>,
     appearance: Cell<Appearance>,
     hides_memory: Cell<bool>,
+    /// The session is saved, and windows only close because the app does.
+    is_quitting: Cell<bool>,
     #[cfg(feature = "drive")]
     driver: RefCell<Option<drive::Driver>>,
 }
@@ -126,7 +128,7 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, notification: &NSNotification) {
             let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
-            if self.ivars().windows.borrow().len() == 1 {
+            if self.ivars().windows.borrow().len() == 1 && !self.ivars().is_quitting.get() {
                 self.save_session();
             }
             // Dropped after this event, because AppKit still uses the window now.
@@ -167,6 +169,8 @@ define_class!(
                 windows.iter().for_each(|w| w.forget_copies());
                 seen::save();
                 support::finish();
+                // macOS closes one window after the other now, and all were open.
+                self.ivars().is_quitting.set(true);
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
@@ -376,6 +380,7 @@ impl AppDelegate {
             zoom_percent: Cell::new(100),
             appearance: Cell::default(),
             hides_memory: Cell::default(),
+            is_quitting: Cell::default(),
             #[cfg(feature = "drive")]
             driver: RefCell::default(),
         };
@@ -404,17 +409,18 @@ impl AppDelegate {
         // Paths from the command line, and those Finder sent before launch ended.
         let mut paths = self.ivars().waiting.take().unwrap_or_default();
         paths.extend(std::env::args_os().skip(1).map(PathBuf::from));
-        if paths.is_empty() {
-            // Edits go back to the window that had the file open, or else to the
-            // one of its folder.
-            let windows = &session.windows;
-            let owner = |path: &Path| {
-                let open = windows.iter().position(|w| w.tabs.iter().any(|t| t.path == path));
-                open.or_else(|| windows.iter().position(|w| w.folder.as_ref().is_some_and(|f| path.starts_with(f))))
-            };
-            for (i, state) in windows.iter().enumerate() {
-                let (own, rest) = copies.into_iter().partition(|c| owner(&c.path) == Some(i));
-                copies = rest;
+        // Edits go back to the window that had the file open, or else to the one of its
+        // folder.
+        let windows = &session.windows;
+        let owner = |path: &Path| {
+            let open = windows.iter().position(|w| w.tabs.iter().any(|t| t.path == path));
+            open.or_else(|| windows.iter().position(|w| w.folder.as_ref().is_some_and(|f| path.starts_with(f))))
+        };
+        for (i, state) in windows.iter().enumerate() {
+            let (own, rest): (Vec<_>, _) = copies.into_iter().partition(|c| owner(&c.path) == Some(i));
+            copies = rest;
+            // Everything in it may be gone, such as text from the terminal after a while.
+            if !own.is_empty() || state.folder.as_ref().is_some_and(|f| f.is_dir()) || state.tabs.iter().any(|t| t.path.is_file()) {
                 self.new_window().restore(state, own);
             }
         }
