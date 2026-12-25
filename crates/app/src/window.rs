@@ -1,6 +1,8 @@
 //! One window: sidebar on the left, content on the right.
 
+mod copying;
 mod finding;
+mod news;
 mod references;
 mod searching;
 
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use peekabyte_core::changes::{Part, parts};
 use peekabyte_core::doc::Document;
 use peekabyte_core::drawing::{Drawing, Source};
 use peekabyte_core::files::{self, DiskChange, Eol, FileStamp, Loaded, ReadOnly};
@@ -22,6 +25,7 @@ use peekabyte_core::kind::{FileKind, Target, classify, resolve_link};
 use peekabyte_core::markdown;
 use peekabyte_core::recovery::Recovered;
 use peekabyte_core::refs;
+use peekabyte_core::seen::date as seen_date;
 use peekabyte_core::session::{TabState, WindowState};
 use peekabyte_core::tabs::{Mode, OpenFile, Tab, TabId, Tabs};
 use peekabyte_core::text::TextBuffer;
@@ -49,12 +53,14 @@ use crate::memory::release_soon;
 use crate::pdf_view::{PdfView, Refusal};
 use crate::quickopen_panel::{PanelEvent, QuickOpen};
 use crate::render::{DETAILS_LINK, DIAGRAM_LINK, FILE_LINK, RenderOptions, color, render};
+use crate::seen;
 use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button, label};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::support::{self, session_changed};
 use crate::toast::Toast;
 use crate::watch::{Watcher, real_path};
 use finding::Finding;
+use news::News;
 use references::References;
 use searching::Searching;
 
@@ -62,6 +68,7 @@ pub struct Window {
     finding: Finding,
     searching: Searching,
     references: References,
+    news: News,
     this: Weak<Window>,
     ns: Retained<NSWindow>,
     /// Shows and hides the sidebar.
@@ -179,6 +186,7 @@ impl Window {
             finding: Finding::default(),
             searching: Searching::default(),
             references: References::default(),
+            news: News::default(),
             ns,
             hide_button: hide,
             memory,
@@ -231,6 +239,7 @@ impl Window {
                 SidebarEvent::Open { path, temporary } => window.open(&path, temporary),
                 SidebarEvent::Moved { from, to } => {
                     window.tabs.borrow_mut().moved(&from, &to);
+                    seen::moved(&from, &to);
                     window.refresh();
                     window.keep_soon();
                 }
@@ -442,6 +451,8 @@ impl Window {
         self.sidebar.set_folder(&path);
         self.watcher.borrow_mut().set_root(&path);
         self.update_watcher();
+        // Some may have changed while the app was closed.
+        seen::check(&seen::inside(&path));
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         self.ns.setTitle(&NSString::from_str(&name));
         self.update_welcome();
@@ -671,6 +682,7 @@ impl Window {
             file.buffer.mark_saved();
             tab.temporary = false;
             tab.deleted = false;
+            self.wrote(id, &tab.path, tab.file.as_ref().map_or("", |f| f.buffer.text()), stamp);
         }
         drop(tabs);
         self.update_labels();
@@ -804,6 +816,7 @@ impl Window {
                 w.drop_editor();
                 w.open_details.borrow_mut().clear();
                 w.shown.set(active);
+                w.look_away();
                 w.load();
             });
             let anchor = self.tabs.borrow().active().map_or(0, |t| t.anchor);
@@ -814,6 +827,7 @@ impl Window {
         if let Some(tab) = self.tabs.borrow().active() {
             self.sidebar.show_path(&tab.path, false);
         }
+        self.forget_readings();
         self.update_labels();
         self.update_watcher();
         self.update_welcome();
@@ -826,6 +840,7 @@ impl Window {
         let tabs = self.tabs.borrow();
         let mut files: HashSet<_> = tabs.iter().map(|t| real_path(&t.path)).collect();
         files.extend(self.md.images().files().iter().map(|p| real_path(p)));
+        files.extend(self.folder().iter().flat_map(|f| seen::inside(f)));
         self.watcher.borrow_mut().set_interest(self.sidebar.listed(), files);
     }
 
@@ -857,6 +872,7 @@ impl Window {
         for path in changed.iter().filter(|p| self.sidebar.listed().contains(*p)) {
             self.sidebar.refresh_path(path);
         }
+        seen::check(changed);
         if let Some(name) = conflict {
             self.notify(&format!("{name} changed on disk. Your edits are kept."), None);
         }
@@ -888,8 +904,11 @@ impl Window {
         // A deleted file may still be open with unsaved edits.
         let kind = if is_open { Ok(kind_by_name(&path)) } else { kind_of(&path) };
         let kind = match kind {
-            Ok(FileKind::Image) if self.show_image(&path) => return,
-            Ok(FileKind::Pdf) => return self.show_pdf(&path),
+            Ok(FileKind::Image) if self.show_image(&path) => return self.arrived_whole(&path),
+            Ok(FileKind::Pdf) => {
+                self.show_pdf(&path);
+                return self.arrived_whole(&path);
+            }
             Ok(kind @ (FileKind::Markdown | FileKind::Text)) => kind,
             Ok(_) if is_open => FileKind::Text,
             Ok(_) => return self.show_markdown(&path, &Document::message("Peekabyte can't show this file.")),
@@ -898,6 +917,9 @@ impl Window {
         let is_raw = kind == FileKind::Text || mode == Mode::Raw;
         self.shown_stamp.set(None);
         let mut read_only = None;
+        // Asked for first, so that a change while the file is read is noticed later. Text
+        // that was open already may be older than the file.
+        let date = if is_open { 0 } else { seen_date(&path) };
         if !is_open {
             match files::load(&path) {
                 Ok(Loaded::Editable { text, eol, bom, stamp }) => {
@@ -918,6 +940,10 @@ impl Window {
             let tabs = self.tabs.borrow();
             let file = tabs.active().and_then(|t| t.file.as_ref());
             let text = read_only.as_deref().or(file.map(|f| f.buffer.text())).unwrap_or("");
+            let doc = (kind == FileKind::Markdown).then(|| markdown::parse(text));
+            let parts = doc.as_ref().map_or_else(Vec::new, parts);
+            let stamp = file.map_or_else(|| files::stamp(&path).ok(), |f| (!f.buffer.is_dirty()).then_some(f.stamp));
+            self.arrived(&parts, stamp.map(|s| (s, date)), is_open);
             if is_raw {
                 let lang = lang_for_path(&path);
                 self.show_editor(text, Setup {
@@ -929,7 +955,8 @@ impl Window {
                 });
             } else {
                 self.shown_stamp.set(file.map(|f| f.stamp));
-                self.show_markdown(&path, &markdown::parse(text));
+                self.show_page(&path, doc.as_ref().expect("only markdown is shown as a page"), &parts);
+                self.mark_news(&parts);
             }
         }
         if !is_raw && let Some(tab) = self.tabs.borrow_mut().active_mut() {
@@ -938,8 +965,12 @@ impl Window {
         }
     }
 
-    /// Shows a page in place of a text or an image.
     fn show_markdown(&self, path: &Path, doc: &Document) {
+        self.show_page(path, doc, &parts(doc));
+    }
+
+    /// Shows a page in place of a text or an image.
+    fn show_page(&self, path: &Path, doc: &Document, parts: &[Part]) {
         let options = RenderOptions {
             zoom: self.zoom.get(),
             open_details: &self.open_details.borrow(),
@@ -954,7 +985,7 @@ impl Window {
         self.drop_editor();
         self.drop_image();
         self.drop_pdf();
-        self.md.show(render(doc, &options));
+        self.md.show(render(doc, &options), parts);
         self.check_references();
     }
 

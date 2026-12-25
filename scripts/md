@@ -1,0 +1,39 @@
+#!/bin/sh
+# Installed by Peekabyte.
+set -e
+
+# Text from another command, as in `git log | md`, is kept in a file and opened.
+if [ "$*" = - ] || { [ $# = 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; }; then
+  # Only for this user, and macOS clears it after three days.
+  umask 077
+  dir=${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}
+  dir="${dir%/}/Peekabyte/From Terminal"
+  mkdir -p "$dir"
+  draft="$dir/.draft-$$"
+  trap 'rm -f "$draft"' EXIT
+  cat > "$draft"
+  [ -s "$draft" ] || { echo "md: there is no text to open" >&2; exit 1; }
+
+  # A page joins lines that belong together, which would ruin a list of files or a
+  # log. So it has to look like markdown, or have no such lines.
+  end=$(LC_ALL=C awk '
+    NF && !first { first = substr($1, 1, 1) }
+    /^@@ .* @@/ { diff = 1 }
+    /^ ? ? ?(##*|[-*+]|[0-9]+[.)]) / || /^ ? ? ?(```|~~~)/ || /\]\(/ || /\*\*[^ *][^*]*\*\*/ { page = 1 }
+    /^ ? ? ?\|?[ :]*--+[ :]*\|[-|: ]*$/ { page = 1 }
+    NF && before { lines = 1 }
+    { before = NF }
+    NF { last = substr($NF, length($NF)) }
+    END { print (first last == "{}" || first last == "[]") ? "json" : diff ? "diff" : (page || !lines) ? "md" : "txt" }
+  ' "$draft")
+  name=$(date +%H.%M.%S)
+  file="$dir/$name.$end"
+  n=2
+  while [ -e "$file" ]; do
+    file="$dir/$name ($n).$end"
+    n=$((n + 1))
+  done
+  mv "$draft" "$file"
+  set -- "$file"
+fi
+exec open -a "$HOME/Applications/Peekabyte.app" "$@"

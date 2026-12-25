@@ -11,6 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString};
 
+use crate::layout::TextLayout;
 use crate::render::{CELL_END, MARKER_START, SOURCE, TableFit};
 use crate::strips::Strips;
 
@@ -59,7 +60,13 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, area: NSRect) {
             if self.ivars().is_painting.get() {
+                // What draws the text leaves only the place of the text open for drawing.
+                NSGraphicsContext::saveGraphicsState_class();
                 let () = unsafe { msg_send![super(self), drawRect: area] };
+                NSGraphicsContext::restoreGraphicsState_class();
+                if let Some(layout) = unsafe { self.layoutManager() }.and_then(|l| l.downcast::<TextLayout>().ok()) {
+                    layout.draw_bars(area, self.textContainerOrigin());
+                }
             }
         }
 

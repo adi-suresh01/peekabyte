@@ -224,6 +224,17 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
             set(&|d| d.clipboard = text.clone());
         }
+        "copy-source" => {
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            window.copy_with_source(&board);
+            let text = board.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
+            set(&|d| d.clipboard = text.clone());
+        }
+        // From the first of two words on show to the end of the second.
+        "select-words" => {
+            let (from, to) = arg.split_once(" .. ").unwrap_or((arg, arg));
+            window.select_words(from, to);
+        }
         "find" => window.find(false),
         "find-replace" => window.find(true),
         "find-type" => {
@@ -458,7 +469,10 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
             }
         }
         // As when one comes back from another app.
-        "focus-window" => window.came_back(),
+        "focus-window" => window.is_back(),
+        "leave-window" => window.went_away(),
+        "next-change" => window.step_change(1),
+        "previous-change" => window.step_change(-1),
         // These act behind the app's back, as another program would.
         "write" | "move" | "copy-over" => {
             let (first, second) = arg.split_once(' ').expect("takes two arguments");
@@ -534,6 +548,23 @@ fn run(app: &AppDelegate, line: &str, command: &str, arg: &str) {
                 let dirty = tabs.iter().any(|t| t["dirty"] == true);
                 serde_json::json!({ "folder": w["folder"], "tabs": tabs.len(), "dirty": dirty })
             }).collect();
+            state["news"] = window.md().news().into();
+            // The height of each bar, as drawn.
+            let x = window.md().bar_x() as usize;
+            let bar = theme().changed;
+            // Making the picture smaller changes thin lines a little.
+            let is_bar = |p: u32| p.to_le_bytes().iter().zip([bar.0, bar.1, bar.2, bar.3]).all(|(a, b)| a.abs_diff(b) <= 20);
+            let mut bars: Vec<usize> = vec![0];
+            for p in pixels.iter().skip(x).step_by(width.max(1)).skip(crate::tabbar::HEIGHT as usize + 32) {
+                match bars.last_mut() {
+                    Some(height) if is_bar(*p) => *height += 1,
+                    Some(0) => {}
+                    _ => bars.push(0),
+                }
+            }
+            state["bars"] = bars.into_iter().filter(|h| *h > 0).collect();
+            state["news_on_screen"] = window.md().news_on_screen().into();
+            state["dots"] = window.sidebar().dots().into();
             state["diagram_us"] = (crate::drawings::SLOWEST.get().as_micros() as u64).into();
             state["color_at"] = serde_json::json!(app.ivars().driver.borrow().as_ref().and_then(|d| d.color_at));
             state["pictures"] = app.ivars().driver.borrow().as_ref().map(|d| d.pictures).into();

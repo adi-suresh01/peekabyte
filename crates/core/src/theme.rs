@@ -97,6 +97,8 @@ pub struct Theme {
     pub error: Rgba,
     /// Names of files that are not there, also on the background of code.
     pub missing: Rgba,
+    /// What is new since one last looked: dots in the sidebar, bars on the page.
+    pub changed: Rgba,
     pub heading_rule: Rgba,
     pub table_header_rule: Rgba,
     pub table_row_rule: Rgba,
@@ -149,6 +151,7 @@ pub static DARK_MODERN: Theme = Theme {
     line_number_active: rgb(0xCCCCCC),
     error: rgb(0xF85149),
     missing: rgb(0xFF7B72),
+    changed: rgb(0x0078D4),
     heading_rule: white(46),
     table_header_rule: white(176),
     table_row_rule: white(46),
@@ -196,6 +199,7 @@ pub static LIGHT_MODERN: Theme = Theme {
     line_number_active: rgb(0x171184),
     error: rgb(0xC72E0F),
     missing: rgb(0xB3200A),
+    changed: rgb(0x005FB8),
     heading_rule: black(46),
     table_header_rule: black(176),
     table_row_rule: black(46),

@@ -64,6 +64,28 @@ pub fn forget(path: PathBuf) {
     }
 }
 
+/// Does something with the app's folder after what is being written.
+pub fn later(work: impl FnOnce(&Path) + Send + 'static) {
+    if let Some(support) = support() {
+        support.queue.exec_async(move || work(&support.dir));
+    }
+}
+
+/// The same, and waits for it.
+pub fn wait_for<R: Send>(work: impl FnOnce(&Path) -> R + Send) -> Option<R> {
+    let support = support()?;
+    let mut result = None;
+    support.queue.exec_sync(|| result = Some(work(&support.dir)));
+    result
+}
+
+/// Does something that nobody waits for, one after the other. It does not hold up
+/// what is being written.
+pub fn in_background(work: impl FnOnce() + Send + 'static) {
+    static QUEUE: OnceLock<DispatchRetained<DispatchQueue>> = OnceLock::new();
+    QUEUE.get_or_init(|| DispatchQueue::new("peekabyte.background", None)).exec_async(work);
+}
+
 /// Waits until everything is written.
 pub fn finish() {
     if let Some(support) = support() {
@@ -80,10 +102,15 @@ pub fn session_changed() {
     let soon = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(soon, || {
         WAITING.set(false);
-        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
-        let delegate = NSApplication::sharedApplication(mtm).delegate();
-        if let Some(app) = delegate.as_ref().and_then(|d| AsRef::<AnyObject>::as_ref(&**d).downcast_ref::<AppDelegate>()) {
-            app.save_session();
-        }
+        with_app(AppDelegate::save_session);
     });
+}
+
+/// Runs `action` with the app, on the main thread.
+pub fn with_app(action: impl FnOnce(&AppDelegate)) {
+    let mtm = MainThreadMarker::new().expect("only used on the main thread");
+    let delegate = NSApplication::sharedApplication(mtm).delegate();
+    if let Some(app) = delegate.as_ref().and_then(|d| AsRef::<AnyObject>::as_ref(&**d).downcast_ref::<AppDelegate>()) {
+        action(app);
+    }
 }

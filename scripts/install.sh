@@ -34,11 +34,7 @@ codesign --force --sign - "$new"
 mkdir -p "$(dirname "$app")" "$(dirname "$command")"
 [ ! -e "$app" ] || mv "$app" "$tmp/old.app"
 mv "$new" "$app"
-cat > "$command" <<'MD'
-#!/bin/sh
-# Installed by Peekabyte.
-exec open -a "$HOME/Applications/Peekabyte.app" "$@"
-MD
+cp scripts/md "$command"
 chmod +x "$command"
 
 echo "Installed $app ($(du -sh "$app" | cut -f1 | tr -d ' '))"

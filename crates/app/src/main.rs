@@ -23,6 +23,7 @@ mod picture;
 mod quickopen_panel;
 mod render;
 mod search_pane;
+mod seen;
 mod sidebar;
 mod strips;
 mod support;
@@ -46,7 +47,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOff,
-    NSControlStateValueOn, NSMenuItem, NSWindow, NSWindowDelegate,
+    NSControlStateValueOn, NSMenuItem, NSPasteboard, NSWindow, NSWindowDelegate,
 };
 #[cfg(not(feature = "drive"))]
 use objc2_foundation::NSUserDefaults;
@@ -96,7 +97,17 @@ define_class!(
             let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
             let window = self.ivars().windows.borrow().iter().find(|w| ns.as_ref().is_some_and(|ns| w.is(ns))).cloned();
             if let Some(window) = window {
-                window.came_back();
+                window.is_back();
+            }
+        }
+
+        #[cfg(not(feature = "drive"))]
+        #[unsafe(method(windowDidResignKey:))]
+        fn resigned_key(&self, notification: &NSNotification) {
+            let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
+            let window = self.ivars().windows.borrow().iter().find(|w| ns.as_ref().is_some_and(|ns| w.is(ns))).cloned();
+            if let Some(window) = window {
+                window.went_away();
             }
         }
 
@@ -142,6 +153,7 @@ define_class!(
             if windows.iter().all(|w| w.may_close_all()) {
                 self.save_session();
                 windows.iter().for_each(|w| w.forget_copies());
+                seen::save();
                 support::finish();
                 NSApplicationTerminateReply::TerminateNow
             } else {
@@ -189,6 +201,11 @@ define_class!(
             self.with_front(Window::toggle_raw);
         }
 
+        #[unsafe(method(copyWithSource:))]
+        fn copy_with_source(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.copy_with_source(&NSPasteboard::generalPasteboard()));
+        }
+
         #[unsafe(method(findInFile:))]
         fn find_in_file(&self, _: Option<&AnyObject>) {
             self.with_front(|w| w.find(false));
@@ -221,6 +238,16 @@ define_class!(
         #[unsafe(method(findPrevious:))]
         fn find_previous(&self, _: Option<&AnyObject>) {
             self.with_front(|w| w.find_step(-1));
+        }
+
+        #[unsafe(method(nextChange:))]
+        fn next_change(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.step_change(1));
+        }
+
+        #[unsafe(method(previousChange:))]
+        fn previous_change(&self, _: Option<&AnyObject>) {
+            self.with_front(|w| w.step_change(-1));
         }
 
         #[unsafe(method(zoomIn:))]
@@ -445,6 +472,12 @@ impl AppDelegate {
             let zoom = f64::from(self.ivars().zoom_percent.get()) / 100.0;
             let _ = Session { windows, zoom, appearance: self.ivars().appearance.get(), hides_memory: self.ivars().hides_memory.get() }.save(dir);
         }
+    }
+
+    /// Shows which files changed.
+    fn show_dots(&self) {
+        let windows = self.ivars().windows.borrow().clone();
+        windows.iter().for_each(|w| w.show_dots());
     }
 
     /// The window that commands go to.

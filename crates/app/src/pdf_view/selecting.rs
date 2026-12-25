@@ -160,14 +160,18 @@ impl PdfPages {
         Some(pages.collect::<Vec<_>>().join("\n"))
     }
 
-    pub(super) fn copy_to(&self, board: &NSPasteboard) {
-        if self.selection().is_none() {
-            return;
-        }
+    /// The selected text for use elsewhere, if the PDF allows that.
+    pub(super) fn text_to_copy(&self) -> Option<String> {
+        self.selection()?;
         if !self.with_doc(CGPDFDocument::allows_copying) {
-            return self.tell(PdfEvent::Notice("This PDF does not allow copying"));
+            self.tell(PdfEvent::Notice("This PDF does not allow copying"));
+            return None;
         }
-        if let Some(text) = self.selected_text() {
+        self.selected_text()
+    }
+
+    pub(super) fn copy_to(&self, board: &NSPasteboard) {
+        if let Some(text) = self.text_to_copy() {
             board.clearContents();
             board.setString_forType(&NSString::from_str(&text), unsafe { NSPasteboardTypeString });
         }

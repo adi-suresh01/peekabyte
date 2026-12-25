@@ -710,6 +710,16 @@ impl PdfView {
         self.pages.selected_text()
     }
 
+    /// The first and last page with selected text, counted from 1.
+    pub fn selected_pages(&self) -> Option<(u32, u32)> {
+        self.pages.selection().map(|(from, to)| (from.0 + 1, to.0 + 1))
+    }
+
+    /// The selected text for use elsewhere. Says why if the PDF does not allow that.
+    pub fn text_to_copy(&self) -> Option<String> {
+        self.pages.text_to_copy()
+    }
+
     #[cfg(feature = "drive")]
     pub fn copy_to(&self, board: &NSPasteboard) {
         self.pages.copy_to(board);

@@ -21,6 +21,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSRectEdge, NSSize, NSString, ns_string,
 };
+use peekabyte_core::changes::parts_of;
 use peekabyte_core::doc::{Align, Block, BlockKind, Cell, Document, Formula, ImageRef, ListItem, Span, Style, is_diagram, is_math};
 use peekabyte_core::drawing::{Drawing, Source};
 use peekabyte_core::highlight::{TokenKind, highlight};
@@ -77,6 +78,9 @@ pub struct Rendered {
     pub tables: Vec<TableFit>,
     /// Files that the document names, and where.
     pub named: Vec<(NSRange, Named)>,
+    /// Start and length of each part of the document, in the order of
+    /// [`peekabyte_core::changes::parts`].
+    pub parts: Vec<(u32, u32)>,
 }
 
 /// A file that a document names in code, or links to.
@@ -99,7 +103,7 @@ pub fn render(doc: &Document, options: &RenderOptions) -> Rendered {
     r.blocks(&doc.blocks[..body], &Place::default(), Some(&mut places));
     r.in_footnotes = true;
     r.blocks(&doc.blocks[body..], &Place::default(), Some(&mut places));
-    Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables, named: r.named }
+    Rendered { text: r.out, blocks: places, anchors: r.anchors, tables: r.tables, named: r.named, parts: r.parts }
 }
 
 pub fn color(c: Rgba) -> Retained<NSColor> {
@@ -152,6 +156,7 @@ struct Renderer<'a> {
     anchors: Vec<(String, usize)>,
     tables: Vec<TableFit>,
     named: Vec<(NSRange, Named)>,
+    parts: Vec<(u32, u32)>,
     /// The next list is the footnotes, whose items links can point to.
     in_footnotes: bool,
     /// Whether the paragraph being written holds an image.
@@ -170,6 +175,7 @@ impl<'a> Renderer<'a> {
             anchors: Vec::new(),
             tables: Vec::new(),
             named: Vec::new(),
+            parts: Vec::new(),
             in_footnotes: false,
             has_image: false,
             options,
@@ -183,10 +189,19 @@ impl<'a> Renderer<'a> {
             let gap = next.map_or(place.gap, |n| place.gap_below(&block.kind).max(gap_above(&n.kind)));
             let marker = if i == 0 { place.marker.clone() } else { None };
             self.block(block, &Place { gap, marker, ..place.clone() });
+            // The other kinds hold blocks or rows of their own, or nothing.
+            if matches!(block.kind, BlockKind::Heading { .. } | BlockKind::Paragraph { .. } | BlockKind::Code { .. } | BlockKind::Frontmatter(_)) {
+                self.part(start);
+            }
             if let Some(places) = places.as_deref_mut() {
                 places.push(BlockPlace { text: NSRange::new(start, self.len - start), src: block.src.clone() });
             }
         }
+    }
+
+    /// Notes that everything from `start` to the end is one part.
+    fn part(&mut self, start: usize) {
+        self.parts.push((start as u32, (self.len - start) as u32));
     }
 
     fn block(&mut self, block: &Block, place: &Place) {
@@ -433,10 +448,14 @@ impl<'a> Renderer<'a> {
         for span in line.iter_mut().filter(|s| s.link.is_none()) {
             span.link = Some(link.clone());
         }
+        let start = self.len;
         if !is_open || body.is_empty() {
-            return self.paragraph(&line, BODY, place);
+            self.paragraph(&line, BODY, place);
+            // This line stands for everything that it hides.
+            return (0..=parts_of(body).len()).for_each(|_| self.part(start));
         }
         self.paragraph(&line, BODY, &Place { gap: SMALL_GAP, ..place.clone() });
+        self.part(start);
         self.blocks(body, &Place { marker: None, ..place.clone() }, None);
     }
 
@@ -508,6 +527,7 @@ impl<'a> Renderer<'a> {
         let columns = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let mut grid = self.new_grid(rows.len(), columns, (10.0, CELL_PADDING), place);
         for (r, cells) in rows.iter().enumerate() {
+            let start = self.len;
             for c in 0..columns {
                 let is_header = r == 0 && has_header;
                 let weight = if is_header { Weight::Bold } else { Weight::Regular };
@@ -520,6 +540,7 @@ impl<'a> Renderer<'a> {
                     self.border(&frame, NSRectEdge::MaxY, 1.0, theme().table_row_rule);
                 }
             }
+            self.part(start);
         }
         self.tables.push(grid.fit);
     }

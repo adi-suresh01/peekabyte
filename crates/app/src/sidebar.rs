@@ -22,6 +22,7 @@ use peekabyte_core::tree::{Entry, new_name_error, read_dir, rename};
 use crate::decode::file_url;
 use crate::files::trash;
 use crate::render::color;
+use crate::seen;
 
 pub const WIDTH: f64 = 260.0;
 const MIN_WIDTH: f64 = 170.0;
@@ -352,6 +353,8 @@ impl Sidebar {
         outline.setRowHeight(ROW);
         outline.setIntercellSpacing(NSSize::new(0.0, 0.0));
         outline.setIndentationPerLevel(10.0);
+        // Otherwise it gets wider than the sidebar as folders are opened.
+        outline.setAutoresizesOutlineColumn(false);
         unsafe {
             outline.setOutlineTableColumn(Some(&column));
             outline.setDataSource(Some(ProtocolObject::from_ref(self)));
@@ -392,8 +395,17 @@ impl Sidebar {
                 button.setContentTintColor(Some(&text));
             }
         }
+        self.outline().setBackgroundColor(&background);
+        self.draw_rows();
+    }
+
+    /// Shows which files changed since they were last looked at.
+    pub fn show_dots(&self) {
+        self.draw_rows();
+    }
+
+    fn draw_rows(&self) {
         let outline = self.outline();
-        outline.setBackgroundColor(&background);
         if self.ivars().is_naming.get() {
             return;
         }
@@ -559,7 +571,17 @@ impl Sidebar {
         if state.kind == NodeKind::Message {
             text.setTextColor(Some(&color(theme().tab_inactive_text)));
         }
-        text.setFrame(rect(x, 3.0, WIDTH - x - 4.0, 16.0));
+        let dot = NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("circle.fill"), Some(ns_string!("Changed since you last looked")));
+        let dot = dot.filter(|_| state.kind != NodeKind::Message && seen::is_changed(&state.path, node.is_dir()));
+        let room = if dot.is_some() { 18.0 } else { 4.0 };
+        if let Some(dot) = dot {
+            let dot = NSImageView::imageViewWithImage(&dot, mtm);
+            dot.setContentTintColor(Some(&color(theme().changed)));
+            dot.setFrame(rect(WIDTH - 15.0, 8.0, 6.0, 6.0));
+            dot.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            cell.addSubview(&dot);
+        }
+        text.setFrame(rect(x, 3.0, WIDTH - x - room, 16.0));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         cell.addSubview(&text);
         unsafe { cell.setTextField(Some(&text)) };
@@ -743,6 +765,20 @@ impl Sidebar {
             Some(format!("{}{mark}{}", "  ".repeat(outline.levelForRow(i) as usize), node.ivars().name))
         };
         (0..outline.numberOfRows()).filter_map(row).collect()
+    }
+
+    /// The names of the rows with a dot.
+    #[cfg(feature = "drive")]
+    pub fn dots(&self) -> Vec<String> {
+        let outline = self.outline();
+        let has_dot = |row: isize| {
+            let cell = outline.viewAtColumn_row_makeIfNecessary(0, row, true);
+            let views = cell.map(|c| c.subviews());
+            let dot = views.iter().flatten().find(|v| v.downcast_ref::<NSImageView>().is_some_and(|i| i.frame().size.width < 10.0));
+            // One that is cut off counts for nothing.
+            dot.is_some_and(|d| d.convertRect_toView(d.bounds(), Some(outline)).max().x + 4.0 < outline.visibleRect().max().x)
+        };
+        (0..outline.numberOfRows()).filter(|r| has_dot(*r)).filter_map(|r| Some(self.node_at(r)?.ivars().name.clone())).collect()
     }
 
     #[cfg(feature = "drive")]

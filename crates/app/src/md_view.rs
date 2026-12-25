@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -12,13 +13,16 @@ use objc2_app_kit::{
     NSStrikethroughStyleAttributeName, NSTextContainer, NSTextStorage, NSToolTipAttributeName, NSView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
+use peekabyte_core::changes::Part;
 use peekabyte_core::refs::Outcome;
 use peekabyte_core::theme::theme;
 
 use crate::drawings::Drawings;
 use crate::images::Images;
+#[cfg(feature = "drive")]
+use crate::layout::{BAR_GAP, BAR_WIDTH};
 use crate::layout::TextLayout;
-use crate::page::{PageView, scroll_to_char, top_char};
+use crate::page::{PageView, rect_of, reveal, scroll_to_char, top_char};
 pub use crate::render::Named;
 use crate::render::{FILE_LINK, Rendered, color};
 
@@ -43,6 +47,8 @@ struct Shown {
     anchors: Vec<(String, usize)>,
     /// Files that the document names, and what is shown about them.
     named: Vec<(NSRange, Named, Outcome)>,
+    /// Where each part is on the page, as start and length, and where its source is.
+    parts: Vec<((u32, u32), Range<u32>)>,
 }
 
 impl MdView {
@@ -117,15 +123,60 @@ impl MdView {
         &self.layout
     }
 
-    pub fn show(&self, rendered: Rendered) {
+    /// Shows a page whose source has these `parts`.
+    pub fn show(&self, rendered: Rendered, parts: &[Part]) {
         self.layout.set_marks(Vec::new(), 0);
+        self.layout.set_bars(Vec::new());
         self.page.set_tables(rendered.tables);
         self.storage.setAttributedString(&rendered.text);
         #[cfg(feature = "drive")]
         self.layout.has_drawn().set(false);
         let named = rendered.named.into_iter().map(|(at, n)| (at, n, Outcome::Unknown)).collect();
-        *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors, named };
+        debug_assert_eq!(rendered.parts.len(), parts.len());
+        let parts = rendered.parts.into_iter().zip(parts.iter().map(|p| p.src.start as u32..p.src.end as u32)).collect();
+        *self.shown.borrow_mut() = Shown { blocks: rendered.blocks, anchors: rendered.anchors, named, parts };
         self.page.lay_out();
+    }
+
+    /// Puts bars next to the parts that are new. Those that follow each other share one.
+    pub fn show_news(&self, news: &[bool]) {
+        let mut bars: Vec<(u32, u32)> = Vec::new();
+        let mut was_new = false;
+        for (((start, len), _), is_new) in self.shown.borrow().parts.iter().zip(news) {
+            match bars.last_mut().filter(|_| was_new) {
+                Some(bar) if *is_new => bar.1 = bar.1.max(start + len - bar.0),
+                _ if *is_new => bars.push((*start, *len)),
+                _ => {}
+            }
+            was_new = *is_new;
+        }
+        if bars != self.layout.bars() {
+            self.layout.set_bars(bars);
+            self.page.setNeedsDisplay(true);
+        }
+    }
+
+    /// Goes to the next bar that is out of sight, or to the one before. Starts over at
+    /// the end.
+    pub fn step_news(&self, by: isize) {
+        let bars = self.layout.bars();
+        let seen = self.page.visibleRect();
+        let place = |bar: &&(u32, u32)| rect_of(&self.page, (bar.0, 1));
+        let is_below = |bar: &&(u32, u32)| place(bar).is_some_and(|r| r.max().y > seen.max().y);
+        let is_above = |bar: &&(u32, u32)| place(bar).is_some_and(|r| r.origin.y < seen.origin.y);
+        let next = if by > 0 { bars.iter().find(is_below).or(bars.first()) } else { bars.iter().rev().find(is_above).or(bars.last()) };
+        if let Some(bar) = next {
+            reveal(&self.page, (bar.0, 1), 0.0);
+        }
+    }
+
+    /// Where the selected text and all of the parts it is in are in the source.
+    pub fn selected_source(&self) -> Option<Range<usize>> {
+        let selected = self.page.selectedRange();
+        let (from, to) = (selected.location as u32, (selected.location + selected.length) as u32);
+        let shown = self.shown.borrow();
+        let parts = shown.parts.iter().filter(|((start, len), _)| *start < to && start + len > from).map(|(_, src)| src);
+        parts.cloned().reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)).map(|src| src.start as usize..src.end as usize)
     }
 
     /// The files that the document names, each once.
@@ -181,6 +232,7 @@ impl MdView {
     /// Drops the document, so a hidden or empty view holds no content.
     pub fn clear(&self) {
         self.layout.set_marks(Vec::new(), 0);
+        self.layout.set_bars(Vec::new());
         self.page.set_tables(Vec::new());
         self.storage.setAttributedString(&NSAttributedString::new());
         *self.shown.borrow_mut() = Shown::default();
@@ -255,6 +307,25 @@ impl MdView {
 
     pub fn text(&self) -> String {
         self.page.string().to_string()
+    }
+
+    /// The text next to each bar.
+    pub fn news(&self) -> Vec<String> {
+        let text = self.page.string();
+        let piece = |(start, len): (u32, u32)| text.substringWithRange(NSRange::new(start as usize, len as usize)).to_string();
+        self.layout.bars().into_iter().map(|b| piece(b).replace(['\t', '\u{200b}'], "").replace("\u{2022}", "\u{2022} ").trim().to_owned()).collect()
+    }
+
+    /// Where bars are in the window, from its left.
+    pub fn bar_x(&self) -> f64 {
+        self.page.convertPoint_toView(NSPoint::new(SIDE_PADDING - BAR_GAP - BAR_WIDTH / 2.0, 0.0), None).x
+    }
+
+    /// Which of the bars can be seen.
+    pub fn news_on_screen(&self) -> Vec<usize> {
+        let seen = self.page.visibleRect();
+        let is_seen = |bar: &(u32, u32)| rect_of(&self.page, (bar.0, 1)).is_some_and(|r| r.origin.y < seen.max().y && r.max().y > seen.origin.y);
+        self.layout.bars().iter().enumerate().filter(|(_, b)| is_seen(b)).map(|(i, _)| i).collect()
     }
 
     /// Each file that the document names, as written, and what is known of it.

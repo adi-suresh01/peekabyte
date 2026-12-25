@@ -2004,3 +2004,167 @@ fn a_formula_that_makes_no_sense_stays_as_it_is_written() {
     let shown = s["text"].as_str().unwrap();
     assert!(shown.contains("$\\frac{a}{$") && shown.contains("$\\nosuchthing{x}$") && shown.contains("%% crash"), "{shown}");
 }
+
+#[test]
+fn copied_text_can_say_where_it_is_from() {
+    let page = "# Title\n\nFirst words\ngo on here.\n\n- one\n- two\n  - three\n\n```rs\nfn a() {}\n```\n\n| h |\n|---|\n| c |\n\nEnd";
+    let code: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    let folder = Folder::new(&[("docs/a.md", page), ("src/main.rs", &code), ("docs/b.md", page), ("out/c.md", "Outside")]);
+    let copied = |script: &str| folder.drive(&format!("folder .\n{script}\ncopy-source"))["clipboard_text"].as_str().unwrap().to_owned();
+    assert_eq!(copied("open docs/a.md\nselect-words Title"), "docs/a.md:1\n\nTitle");
+    // Whole paragraphs, and the items of a list on their own.
+    assert_eq!(copied("open docs/a.md\nselect-words words"), "docs/a.md:3-4\n\nwords");
+    assert_eq!(copied("open docs/a.md\nselect-words three"), "docs/a.md:8\n\nthree");
+    assert_eq!(copied("open docs/a.md\nselect-words two .. fn a"), "docs/a.md:7-12\n\ntwo\n\u{25e6} three\nfn a");
+    assert_eq!(copied("open docs/a.md\nselect-words c .. End"), "docs/a.md:14-18\n\nc\nEnd");
+    // Exact lines where the text is as in the file.
+    assert_eq!(copied("open src/main.rs\nselect-words ne 7 .. line 9"), "src/main.rs:7-9\n\nne 7\nline 8\nline 9");
+    assert_eq!(copied("open src/main.rs\nselect 0 7"), "src/main.rs:1\n\nline 1\n");
+    // Edits that are not saved count, on the page too.
+    assert_eq!(copied("open docs/a.md\ntoggle\ncursor 0\ntype x\\ny\\n\ntoggle\nselect-words Title"), "docs/a.md:3\n\nTitle");
+    // Outside of the folder on show, the name is all of the path.
+    let outside = folder.path("out/c.md");
+    assert_eq!(copied(&format!("folder src\nopen {}\nselect-words Out", outside.display())), format!("{}:1\n\nOut", outside.display()));
+}
+
+#[test]
+fn copying_with_source_needs_a_selection() {
+    let folder = book();
+    let s = folder.drive("open b.md\ncopy-source");
+    assert_eq!((&s["clipboard_text"], s["notice"].as_str()), (&Value::Null, Some("Select some text first")));
+    // A PDF has pages instead of lines.
+    let copied = |script: &str| folder.drive(&format!("resize 1000 700\nopen a.pdf\n{script}\ncopy-source"))["clipboard_text"].clone();
+    assert_eq!(copied("pdf-click 1 103 297 2"), "a.pdf, page 1\n\nHello");
+    assert_eq!(copied("resize 600 700\npdf-drag 1 98 330 2 146 297"), "a.pdf, pages 1-2\n\nsecond line\nHello");
+    assert_eq!(copied("wait 1"), Value::Null);
+}
+
+/// The parts of the page with a bar next to them.
+fn news(s: &Value) -> Vec<&str> {
+    s["news"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect()
+}
+
+/// The rows of the sidebar with a dot.
+fn dots(s: &Value) -> Vec<&str> {
+    s["dots"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect()
+}
+
+const DAY: &str = "# Day\n\none\n\ntwo\n\n- three\n- four\n\n| a |\n|---|\n| 5 |\n| 6 |\n\n<details><summary>More</summary>\n\nhidden\n\n</details>\n";
+
+#[test]
+fn what_changed_while_the_app_was_closed_is_marked() {
+    let folder = Folder::new(&[("a.md", DAY), ("b.md", "b"), ("docs/c.md", "c"), ("docs/d.rs", "d")]).remembering();
+    let s = folder.drive("folder .\nopen a.md\nopen docs/c.md\nopen docs/d.rs\nclose\nclose\nwait 300");
+    assert_eq!((news(&s), dots(&s), &s["notice"]), (vec![], vec![], &Value::Null));
+    let now = DAY.replace("two", "2").replace("- three", "- 3").replace("| 6 |", "| 7 |").replace("hidden", "found");
+    for (name, text) in [("a.md", now.as_str()), ("b.md", "never opened"), ("docs/c.md", "c!"), ("docs/d.rs", "e")] {
+        std::fs::write(folder.path(name), text).unwrap();
+    }
+    // The one on show is looked at right away. Folders have dots for what is in them.
+    let s = folder.drive("wait-images");
+    assert_eq!((names(&s), news(&s)), (vec!["a.md"], vec!["2\n\u{2022} 3", "7", "\u{25b8} More"]));
+    // Two lines with a gap, one row of a table, and one line that stands for what it hides.
+    let bars: Vec<_> = s["bars"].as_array().unwrap().iter().map(|h| h.as_u64().unwrap()).collect();
+    assert!(matches!(bars[..], [55..=62, 19..=22, 19..=22]), "{bars:?}");
+    assert_eq!(s["notice"], "3 changes since you last looked. \u{2325}\u{2318}\u{2193} goes to the next.");
+    let s = folder.drive("wait 300\nexpand docs");
+    assert_eq!((news(&s), dots(&s)), (vec![], vec!["docs", "c.md", "d.rs"]));
+    // Looking takes the dot away, and so does putting back what was there.
+    let s = folder.drive("wait 300\nopen docs/c.md\nwait 100");
+    assert_eq!((news(&s), dots(&s), s["notice"].as_str()), (vec!["c!"], vec!["docs", "d.rs"], Some("1 change since you last looked. \u{2325}\u{2318}\u{2193} goes there.")));
+    let s = folder.drive("wait 300\nwrite docs/d.rs d\nwait 400");
+    assert_eq!(dots(&s), [""; 0]);
+}
+
+#[test]
+fn what_changes_while_one_is_away_is_marked_until_there_is_more() {
+    let folder = Folder::new(&[("a.md", "one"), ("b.md", "one\n\ntwo"), ("c.md", "one\n\ntwo\n\nthree"), ("d.md", "three")]);
+    let away = "folder .\nopen a.md\nleave-window\ncopy-over b.md a.md\nwait 400";
+    let s = folder.drive(away);
+    assert_eq!((news(&s), dots(&s), &s["notice"]), (vec!["two"], vec!["a.md"], &Value::Null));
+    let reset = || std::fs::write(folder.path("a.md"), "one").unwrap();
+    reset();
+    let s = folder.drive(&format!("{away}\nfocus-window\nwait 100"));
+    assert_eq!((news(&s), dots(&s), s["notice"].as_str()), (vec!["two"], vec![], Some("1 change since you last looked. \u{2325}\u{2318}\u{2193} goes there.")));
+    // While one looks, more is added, and nothing has to be said.
+    reset();
+    let s = folder.drive("folder .\nopen a.md\ncopy-over b.md a.md\nwait 400\ncopy-over c.md a.md\nwait 400");
+    assert_eq!((news(&s), dots(&s), &s["notice"]), (vec!["two\nthree"], vec![], &Value::Null));
+    // The next time, what was seen before is old.
+    reset();
+    let s = folder.drive(&format!("{away}\nfocus-window\nleave-window\ncopy-over c.md a.md\nwait 400"));
+    assert_eq!(news(&s), ["three"]);
+    // A tab that is not on show is not looked at either. Going back and forth keeps the bars.
+    reset();
+    let hidden = "folder .\nopen a.md\nopen d.md\ncopy-over b.md a.md\nwait 400";
+    assert_eq!(dots(&folder.drive(hidden)), ["a.md"]);
+    reset();
+    let s = folder.drive(&format!("{hidden}\nactivate a.md\nactivate d.md\nactivate a.md\nzoom in\nwait 100"));
+    assert_eq!((news(&s), dots(&s)), (vec!["two"], vec![]));
+    // Nor while a picture is on show that was seen before.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/screenshots/tabs.png"), folder.path("p.png")).unwrap();
+    reset();
+    let s = folder.drive("folder .\nopen p.png\nopen a.md\ncopy-over b.md a.md\nwait 400\nopen p.png\ncopy-over c.md a.md\nwait 400\nopen a.md");
+    assert_eq!((news(&s), s["notice"].as_str().is_some()), (vec!["three"], true));
+    // Text that is gone can't be marked.
+    std::fs::write(folder.path("a.md"), "one\n\ntwo\n\nthree").unwrap();
+    let s = folder.drive(&format!("{away}\nfocus-window"));
+    assert_eq!((news(&s), s["notice"].as_str()), (vec![], Some("Some text was removed since you last looked")));
+}
+
+#[test]
+fn what_one_writes_oneself_is_not_news() {
+    let folder = Folder::new(&[("a.md", "one\n\ntwo"), ("b.md", "one\n\ntwo\n\nthree")]).remembering();
+    let own = "folder .\nopen a.md\ntoggle\ncursor 0\ntype mine\\n\\n\n";
+    let s = folder.drive(&format!("{own}toggle"));
+    assert_eq!((news(&s), s["text"].as_str().unwrap().trim()), (vec![], "mine\none\ntwo"));
+    let s = folder.drive(&format!("{own}save\nwait 400\ntoggle\nwait 100"));
+    assert_eq!((news(&s), dots(&s), &s["notice"]), (vec![], vec![], &Value::Null));
+    assert_eq!(news(&folder.drive("open a.md\nwait 300")), [""; 0]);
+    // What others wrote stays marked.
+    std::fs::write(folder.path("a.md"), "one\n\ntwo\n\nthree").unwrap();
+    let s = folder.drive(own.trim_end());
+    assert_eq!(s["tabs"][0]["dirty"], true);
+    std::fs::write(folder.path("a.md"), "one\n\ntwo\n\nthree\n\nfour").unwrap();
+    // It comes back as raw text.
+    let own = own.replace("toggle\n", "");
+    assert_eq!(news(&folder.drive(&format!("{own}save\ntoggle"))), ["four"]);
+}
+
+#[test]
+fn one_can_go_from_change_to_change() {
+    let page = |changed: &[usize]| (0..200).map(|i| format!("{} {i}\n\n", if changed.contains(&i) { "New" } else { "Old" })).collect::<String>();
+    let folder = Folder::new(&[("a.md", &page(&[])), ("b.md", &page(&[20, 100, 101, 180]))]);
+    let run = |script: &str| {
+        let s = folder.drive(&format!("folder .\nresize 900 600\nopen a.md\nleave-window\ncopy-over b.md a.md\nwait 400\nfocus-window\n{script}"));
+        std::fs::write(folder.path("a.md"), page(&[])).unwrap();
+        assert_eq!(news(&s), ["New 20", "New 100\nNew 101", "New 180"]);
+        // Without the space below a paragraph.
+        let bars: Vec<_> = s["bars"].as_array().unwrap().iter().map(|h| h.as_u64().unwrap()).collect();
+        assert_eq!(bars.len(), s["news_on_screen"].as_array().unwrap().len());
+        assert!(bars.iter().all(|h| (19..=22).contains(h) || (57..=60).contains(h)), "{bars:?}");
+        s["news_on_screen"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(run("wait 1"), [0; 0]);
+    assert_eq!(run("next-change"), [0]);
+    assert_eq!(run("next-change\nnext-change"), [1]);
+    assert_eq!(run("next-change\nnext-change\nnext-change"), [2]);
+    // Around the end, and back.
+    assert_eq!(run("next-change\nnext-change\nnext-change\nnext-change"), [0]);
+    assert_eq!(run("previous-change"), [2]);
+    assert_eq!(run("previous-change\nprevious-change"), [1]);
+}
+
+#[test]
+fn a_file_that_is_renamed_is_still_known() {
+    let folder = Folder::new(&[("docs/a.md", "one")]).remembering();
+    folder.drive("folder .\nopen docs/a.md\nrename docs/a.md b.md\nrename docs notes\nclose\nwait 100");
+    std::fs::write(folder.path("notes/b.md"), "one\n\ntwo").unwrap();
+    let s = folder.drive("folder .\nwait 300");
+    assert_eq!(dots(&s), ["notes"]);
+    // So is one in a folder that is closed.
+    let s = folder.drive("folder .\nopen notes/b.md\nfolder .\nwait 300\nwrite notes/b.md three\nwait 400");
+    assert_eq!((dots(&s), news(&s)), (vec![], vec!["three"]));
+    let s = folder.drive("folder .\nclose\nwait 300\nwrite notes/b.md four\nwait 400");
+    assert_eq!(dots(&s), ["notes"]);
+}

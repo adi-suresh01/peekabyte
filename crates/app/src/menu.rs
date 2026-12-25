@@ -37,6 +37,7 @@ pub fn install(mtm: MainThreadMarker) {
             separator(mtm),
             item(mtm, "Cut", sel!(cut:), "x", COMMAND),
             item(mtm, "Copy", sel!(copy:), "c", COMMAND),
+            item(mtm, "Copy with Source", sel!(copyWithSource:), "c", COMMAND | SHIFT),
             item(mtm, "Paste", sel!(paste:), "v", COMMAND),
             item(mtm, "Select All", sel!(selectAll:), "a", COMMAND),
             separator(mtm),
@@ -52,6 +53,10 @@ pub fn install(mtm: MainThreadMarker) {
             separator(mtm),
             item(mtm, "Show or Hide Sidebar", sel!(toggleFileList:), "b", COMMAND),
             item(mtm, "Explorer", sel!(focusFileList:), "e", COMMAND | SHIFT),
+            separator(mtm),
+            // The arrow keys.
+            item(mtm, "Next Change", sel!(nextChange:), "\u{f701}", COMMAND | OPTION),
+            item(mtm, "Previous Change", sel!(previousChange:), "\u{f700}", COMMAND | OPTION),
             separator(mtm),
             item(mtm, "Zoom In", sel!(zoomIn:), "=", COMMAND),
             hidden(item(mtm, "Zoom In", sel!(zoomIn:), "+", COMMAND)),
