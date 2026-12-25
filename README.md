@@ -7,10 +7,12 @@ formulas, PDFs, images and code. The same markdown file takes 32 MB here and
 [840 MB in a fresh VS Code](docs/measurements.md#next-to-vs-code) without extensions.
 Written in Rust with macOS's own views: no browser inside, no background processes.
 
-![A markdown file with a diagram and a formula open in Peekabyte](docs/screenshots/peekabyte.png)
+![An AI rewrites two files. Dots mark them in the sidebar, bars mark the new lines, and a shortcut jumps between them](docs/screenshots/peekabyte.gif)
 
 Files open in tabs next to a folder sidebar, and text can be edited. Everything else
 opens in its usual app. Programs and scripts are never run.
+
+![A markdown file with a diagram and a formula open in Peekabyte](docs/screenshots/peekabyte.png)
 
 ## Install
 
