@@ -213,6 +213,17 @@ costs. Where nothing is said about VS Code, Peekabyte does the same.
 - If the folder of a window is missing at launch, its tabs are forgotten without a
   message.
 
+## Starting and installing
+
+- The last windows come back every time, also when the app starts with a file. That one
+  is then in front. A window whose folder and files are all gone stays away.
+- The Homebrew formula brings the finished app, because building it takes Rust and some
+  minutes. It is not a cask: those are for apps that Apple has checked, which takes a paid
+  membership.
+- Homebrew may not write into the home folder. So its `peekabyte` command copies the app
+  to `~/Applications` when it runs and that is missing or different.
+- Paths of the Mac that a release is built on are left out of the programs.
+
 ## Opening other things
 
 - Only documents, media and web links are handed to macOS, after following links and

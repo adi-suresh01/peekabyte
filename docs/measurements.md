@@ -302,3 +302,20 @@ as new. Two runs each, one at a time.
 On disk, the list of 1,000 files takes 136 KB, and the prints of this document 6 KB.
 Launch takes 156 ms, a file of 32 KB 29 ms and one of 533 KB 357 ms.
 With the 1,000 files, launching straight into this document takes 275 ms, and took 272.
+
+## Next to VS Code
+
+`fixtures/typical.md`, a file of 6 KB, shown as a page with the folder in the sidebar. Both
+on the same Mac, a MacBook with Apple silicon and macOS 27. The figures are the physical
+footprint of all processes of the app together, which is what Activity Monitor shows.
+
+| | Processes | MB |
+|---|---|---|
+| Peekabyte, after 10 seconds | 1 | 31.5 |
+| VS Code 1.151, after 25 seconds | 11 | 1,273 |
+| The same, after 60 seconds | 11 | 845 |
+| The same, after 90 seconds | 11 | 841 |
+
+VS Code started with an empty profile and `--disable-extensions`, with the markdown preview
+as the only tab, behind another window. This was one run. An earlier one in front had 1,252
+after 22 seconds. With extensions and a real project it takes more.

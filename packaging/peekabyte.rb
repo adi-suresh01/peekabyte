@@ -1,13 +1,12 @@
 class Peekabyte < Formula
   desc "Tiny viewer for markdown, PDFs, images and code"
   homepage "https://github.com/adi-suresh01/peekabyte"
-  url "https://github.com/adi-suresh01/peekabyte/releases/download/v@VERSION@/peekabyte-@VERSION@-arm64.tar.gz"
+  url "https://github.com/adi-suresh01/peekabyte/releases/download/v@VERSION@/peekabyte-arm64-@VERSION@.tar.gz"
   sha256 "@SHA256@"
   license all_of: ["MIT", "OFL-1.1"]
 
   depends_on arch: :arm64
   depends_on macos: :sonoma
-  depends_on :macos
 
   def install
     prefix.install "Peekabyte.app"
@@ -31,6 +30,7 @@ class Peekabyte < Formula
 
   test do
     system "codesign", "--verify", "--deep", "--strict", prefix/"Peekabyte.app"
-    assert_match version.to_s, shell_output("defaults read #{prefix}/Peekabyte.app/Contents/Info CFBundleShortVersionString")
+    info = prefix/"Peekabyte.app/Contents/Info"
+    assert_match version.to_s, shell_output("defaults read #{info} CFBundleShortVersionString")
   end
 end

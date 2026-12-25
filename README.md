@@ -1,7 +1,10 @@
 # Peekabyte
 
-A tiny file viewer for macOS that looks and feels like VS Code, in about 40 MB of
-memory instead of 1.3 GB. Markdown with diagrams and formulas, PDFs, images and code.
+See what your AI changed in your docs, in a viewer that takes about 30 MB of memory.
+
+Peekabyte looks and feels like VS Code, but only shows files: markdown with diagrams and
+formulas, PDFs, images and code. The same markdown file takes 32 MB here and
+[840 MB in a fresh VS Code](docs/measurements.md#next-to-vs-code) without extensions.
 Written in Rust with macOS's own views: no browser inside, no background processes.
 
 ![A markdown file with a diagram and a formula open in Peekabyte](docs/screenshots/peekabyte.png)
@@ -11,14 +14,25 @@ opens in its usual app. Programs and scripts are never run.
 
 ## Install
 
-Needs macOS 14 or later and [Rust](https://rustup.rs).
+Needs a Mac with Apple silicon and macOS 14 or later.
+
+```sh
+brew install adi-suresh01/tap/peekabyte
+peekabyte
+```
+
+The second line puts `Peekabyte.app` in `~/Applications` and opens it. After that, `md`
+is the shorter name of the same command. If `md` makes folders in your terminal, that is
+Oh My Zsh, which uses the name too. `peekabyte` always works.
+
+Or build it yourself with [Rust](https://rustup.rs). That may also work on Macs with Intel,
+but nobody has tried. Run it again to update:
 
 ```sh
 scripts/install.sh
 ```
 
-This puts `Peekabyte.app` in `~/Applications` and the `md` command in
-`~/.local/bin`. Run it again to update.
+Then, in a terminal:
 
 ```sh
 md .            # open a folder
@@ -107,6 +121,8 @@ Every color is in `crates/core/src/theme.rs`. Change it there and run
 cargo test --workspace --features peekabyte/drive   # all tests; drives the real app
 scripts/measure.sh one ten churn image scroll    # memory, fails over its limits
 scripts/measure.sh speed                         # launch and opening times
+scripts/licenses.py                              # after changing dependencies
+scripts/release.sh                               # archive and Homebrew formula, in dist/
 ```
 
 `crates/core` holds everything that is not user interface, `crates/app` the macOS
@@ -116,6 +132,8 @@ views. The `drive` feature adds a test driver and is not in the installed app.
 
 ## Limits
 
+- So far it was only used on one Mac, with Apple silicon and macOS 27. Please tell if it
+  does not work on yours.
 - Formulas are only read between dollar signs and in `math` blocks, not in `\(` or `\[`.
 - A table with thousands of rows takes a second or two to open.
 
@@ -124,7 +142,9 @@ views. The `drive` feature adds a test driver and is not in the installed app.
 ## License
 
 [MIT](LICENSE). The font for formulas is STIX Two Math, under the
-[SIL Open Font License](crates/app/fonts/OFL-STIXTwoMath.txt).
+[SIL Open Font License](crates/app/fonts/OFL-STIXTwoMath.txt). The licenses of the
+libraries in the app are [listed here](packaging/third-party-licenses.txt), and come with
+the app.
 
 Peekabyte is not made by Microsoft and has nothing to do with it. The colors are those
 of VS Code's default themes.
