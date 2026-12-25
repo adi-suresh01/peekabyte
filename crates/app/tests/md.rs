@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-struct Shell(PathBuf);
+/// A home folder, and the command to run.
+struct Shell(PathBuf, PathBuf);
 
 impl Shell {
     fn new() -> Self {
@@ -16,14 +17,28 @@ impl Shell {
         let open = dir.join("bin/open");
         std::fs::write(&open, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/opened\"\n").unwrap();
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Self(dir)
+        Self(dir, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/md"))
+    }
+
+    /// The same, with the command as Homebrew installs it, and the app it comes with.
+    fn from_homebrew() -> (Self, PathBuf) {
+        let mut shell = Self::new();
+        let kept = shell.0.join("opt/peekabyte/Peekabyte.app");
+        make_app(&kept, "local.peekabyte", "one");
+        let text = std::fs::read_to_string(&shell.1).unwrap();
+        // What the formula does, which looks for this very line.
+        assert!(text.contains("\nfrom=\n"));
+        shell.1 = shell.0.join("md");
+        std::fs::write(&shell.1, text.replace("\nfrom=\n", &format!("\nfrom={}\n", kept.display()))).unwrap();
+        std::fs::set_permissions(&shell.1, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (shell, kept)
     }
 
     /// Runs `md` and returns whether it succeeded and what it gave to `open`,
     /// after the name of the app.
     fn md(&self, args: &[&str], input: Stdio, text: &[u8]) -> (bool, Vec<String>) {
         let _ = std::fs::remove_file(self.0.join("opened"));
-        let mut child = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/md"))
+        let mut child = Command::new(&self.1)
             .args(args)
             .env("HOME", &self.0)
             .env("TMPDIR", &self.0)
@@ -55,6 +70,14 @@ impl Shell {
     fn ending(&self, text: &str) -> String {
         self.pipe(text).extension().unwrap().to_str().unwrap().to_owned()
     }
+}
+
+/// A folder that looks like an app, with `program` as its program.
+fn make_app(path: &Path, id: &str, program: &str) {
+    std::fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+    let info = format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>");
+    std::fs::write(path.join("Contents/Info.plist"), info).unwrap();
+    std::fs::write(path.join("Contents/MacOS/peekabyte"), program).unwrap();
 }
 
 impl Drop for Shell {
@@ -134,4 +157,31 @@ fn markdown_becomes_a_page_and_lines_stay_lines() {
     assert_eq!(shell.ending("[1,\n2]"), "json");
     assert_eq!(shell.ending("[Docs](a.md) and\n- more"), "md");
     assert_eq!(shell.ending("diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,2 +1,2 @@\n # Title\n-old\n+new\n"), "diff");
+}
+
+#[test]
+fn the_command_from_homebrew_puts_the_app_in_place() {
+    let (shell, kept) = Shell::from_homebrew();
+    let app = shell.0.join("Applications/Peekabyte.app");
+    let program = || std::fs::read_to_string(app.join("Contents/MacOS/peekabyte")).unwrap();
+    assert_eq!(shell.md(&["a.md"], Stdio::null(), b""), (true, vec!["a.md".to_owned()]));
+    assert_eq!(program(), "one");
+    // It is left alone while it is the same, and replaced as a whole when it is not.
+    std::fs::write(app.join("Contents/extra"), "").unwrap();
+    assert!(shell.md(&[], Stdio::null(), b"").0 && app.join("Contents/extra").exists());
+    make_app(&kept, "local.peekabyte", "two");
+    assert!(shell.md(&[], Stdio::null(), b"").0);
+    assert_eq!((program().as_str(), app.join("Contents/extra").exists()), ("two", false));
+    assert_eq!(std::fs::read_dir(shell.0.join("Applications")).unwrap().count(), 1, "nothing else is left");
+    // Text from another command works as well.
+    assert_eq!(shell.ending("# Title"), "md");
+}
+
+#[test]
+fn a_different_app_of_that_name_is_not_replaced() {
+    let (shell, _) = Shell::from_homebrew();
+    let app = shell.0.join("Applications/Peekabyte.app");
+    make_app(&app, "com.example.other", "other");
+    assert_eq!(shell.md(&["a.md"], Stdio::null(), b""), (false, vec![]));
+    assert_eq!(std::fs::read_to_string(app.join("Contents/MacOS/peekabyte")).unwrap(), "other");
 }

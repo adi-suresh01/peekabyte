@@ -1,6 +1,26 @@
 #!/bin/sh
 # Installed by Peekabyte.
 set -e
+app=$HOME/Applications/Peekabyte.app
+# Homebrew fills in where it keeps the app. It may not put it among the others itself.
+from=
+
+if [ -n "$from" ] && ! cmp -s "$from/Contents/MacOS/peekabyte" "$app/Contents/MacOS/peekabyte"; then
+  if [ -e "$app" ] && [ "$(defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)" != local.peekabyte ]; then
+    echo "$app is a different app. Move it away first." >&2
+    exit 1
+  fi
+  mkdir -p "$HOME/Applications"
+  # Next to the old one first, so that a failure leaves that as it was.
+  new="$app.new-$$"
+  trap 'rm -rf "$new"' EXIT
+  cp -R "$from" "$new"
+  rm -rf "$app"
+  mv "$new" "$app"
+  if pgrep -xq peekabyte; then
+    echo "Peekabyte is up to date. Quit it and open it again to use the new version." >&2
+  fi
+fi
 
 # Text from another command, as in `git log | md`, is kept in a file and opened.
 if [ "$*" = - ] || { [ $# = 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; }; then
@@ -36,4 +56,4 @@ if [ "$*" = - ] || { [ $# = 0 ] && { [ -p /dev/stdin ] || [ -f /dev/stdin ]; }; 
   mv "$draft" "$file"
   set -- "$file"
 fi
-exec open -a "$HOME/Applications/Peekabyte.app" "$@"
+exec open -a "$app" "$@"
