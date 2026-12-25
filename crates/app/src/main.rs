@@ -30,6 +30,7 @@ mod strips;
 mod support;
 mod tabbar;
 mod text_box;
+mod title_bar;
 mod toast;
 mod watch;
 mod window;
@@ -109,6 +110,16 @@ define_class!(
             let window = self.ivars().windows.borrow().iter().find(|w| ns.as_ref().is_some_and(|ns| w.is(ns))).cloned();
             if let Some(window) = window {
                 window.went_away();
+            }
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn resized(&self, notification: &NSNotification) {
+            let ns = notification.object().and_then(|o| o.downcast::<NSWindow>().ok());
+            // Not there yet while a window is being made.
+            let window = self.ivars().windows.borrow().iter().find(|w| ns.as_ref().is_some_and(|ns| w.is(ns))).cloned();
+            if let Some(window) = window {
+                window.resized();
             }
         }
 

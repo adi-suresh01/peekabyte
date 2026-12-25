@@ -52,7 +52,7 @@ the default.
 | Cmd+Shift+C | Copy the selected text with its file and lines on top, as in `notes.md:12-30` |
 | Cmd+Option+Down, Cmd+Option+Up | Next and previous change since you last looked |
 | Cmd+=, Cmd+-, Cmd+0 | Zoom in, out, back to normal |
-| Cmd+B, or the button at the top right | Show or hide the sidebar |
+| Cmd+B, or the button next to the folder name | Show or hide the sidebar |
 | Cmd+Shift+E | Go to the sidebar |
 
 In the sidebar, one click previews a file and a double click keeps its tab.

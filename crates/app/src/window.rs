@@ -34,10 +34,10 @@ use peekabyte_core::theme::{is_light, theme};
 use objc2::Message;
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace, NSFont,
-    NSLayoutAttribute, NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSTitlebarAccessoryViewController, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColorSpace,
+    NSResponder, NSScreen, NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{NSArray, NSIntersectionRect, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use crate::alert::ask;
 use crate::decode::file_url;
@@ -54,9 +54,10 @@ use crate::pdf_view::{PdfView, Refusal};
 use crate::quickopen_panel::{PanelEvent, QuickOpen};
 use crate::render::{DETAILS_LINK, DIAGRAM_LINK, FILE_LINK, RenderOptions, color, render};
 use crate::seen;
-use crate::sidebar::{self, Sidebar, SidebarEvent, icon_button, label};
+use crate::sidebar::{self, Sidebar, SidebarEvent};
 use crate::tabbar::{self, TabBar, TabEvent, TabLabel};
 use crate::support::{self, session_changed};
+use crate::title_bar::TitleBar;
 use crate::toast::Toast;
 use crate::watch::{Watcher, real_path};
 use finding::Finding;
@@ -71,10 +72,7 @@ pub struct Window {
     news: News,
     this: Weak<Window>,
     ns: Retained<NSWindow>,
-    /// Shows and hides the sidebar.
-    hide_button: Retained<NSButton>,
-    /// How much memory the app takes, next to that button.
-    memory: Retained<NSTextField>,
+    title: TitleBar,
     bar: Retained<TabBar>,
     split: Retained<NSSplitView>,
     sidebar: Retained<Sidebar>,
@@ -128,34 +126,16 @@ impl Window {
         };
         // Rust owns the window, so closing it must not release it a second time.
         unsafe { ns.setReleasedWhenClosed(false) };
-        ns.setTitle(&NSString::from_str("Peekabyte"));
         // The app brings its windows back itself.
         ns.setRestorable(false);
         // Left alone, macOS may draw with 16 bits per color channel, which
         // doubles the memory of everything on screen and gains nothing here.
         ns.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
-        ns.setTitlebarAppearsTransparent(true);
         // As small as VS Code gets.
         ns.setContentMinSize(NSSize::new(400.0, 270.0));
         ns.center();
-        // In the title bar, so that it is still there when the sidebar is not.
-        let hide = icon_button(mtm, ns_string!("sidebar.left"), ns_string!("Show or Hide Sidebar (\u{2318}B)"), sel!(toggleFileList:));
-        let memory = label(mtm, "", NSFont::monospacedDigitSystemFontOfSize_weight(11.0, 0.0));
-        memory.setAlignment(NSTextAlignment::Right);
-        memory.setToolTip(Some(ns_string!("Memory that Peekabyte takes now, as Activity Monitor shows it")));
-        let (number, button) = (64.0, 32.0);
-        memory.setFrame(NSRect::new(NSPoint::new(0.0, 4.0), NSSize::new(number, 14.0)));
-        hide.setFrame(NSRect::new(NSPoint::new(number + 6.0, 0.0), NSSize::new(button, 22.0)));
-        let both = NSView::initWithFrame(NSView::alloc(mtm), rect(number + 6.0 + button, 22.0));
-        // In the middle, whatever height the title bar has.
-        for view in [&*memory as &NSView, &*hide] {
-            view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin | NSAutoresizingMaskOptions::ViewMaxYMargin);
-            both.addSubview(view);
-        }
-        let corner = NSTitlebarAccessoryViewController::new(mtm);
-        corner.setLayoutAttribute(NSLayoutAttribute::Right);
-        corner.setView(&both);
-        ns.addTitlebarAccessoryViewController(&corner);
+        let title = TitleBar::new(mtm, &ns);
+        title.set_name("Peekabyte", &ns);
 
         let split = NSSplitView::initWithFrame(NSSplitView::alloc(mtm), frame);
         split.setVertical(true);
@@ -188,8 +168,7 @@ impl Window {
             references: References::default(),
             news: News::default(),
             ns,
-            hide_button: hide,
-            memory,
+            title,
             bar,
             split,
             sidebar,
@@ -454,7 +433,7 @@ impl Window {
         // Some may have changed while the app was closed.
         seen::check_folder(&path);
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-        self.ns.setTitle(&NSString::from_str(&name));
+        self.title.set_name(&name, &self.ns);
         self.update_welcome();
         session_changed();
     }
@@ -545,10 +524,12 @@ impl Window {
         if bytes.is_some() && !is_seen {
             return;
         }
-        let text = bytes.map_or(String::new(), |b| format!("{} MB", (b + (1 << 19)) >> 20));
-        if self.memory.stringValue().to_string() != text {
-            self.memory.setStringValue(&NSString::from_str(&text));
-        }
+        self.title.show_memory(&bytes.map_or(String::new(), |b| format!("{} MB", (b + (1 << 19)) >> 20)));
+    }
+
+    /// The window has another size.
+    pub fn resized(&self) {
+        self.title.fit(&self.ns);
     }
 
     pub fn is_key(&self) -> bool {
@@ -1183,8 +1164,7 @@ impl Window {
         self.ns.setBackgroundColor(Some(&color(theme().sidebar_bg)));
         let name = unsafe { if is_light() { NSAppearanceNameAqua } else { NSAppearanceNameDarkAqua } };
         self.ns.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-        self.hide_button.setContentTintColor(Some(&color(theme().text)));
-        self.memory.setTextColor(Some(&color(theme().tab_inactive_text)));
+        self.title.restyle();
     }
 
     pub fn set_zoom(&self, zoom: f64) {
@@ -1395,9 +1375,7 @@ impl Window {
 
     #[cfg(feature = "drive")]
     pub fn click_sidebar_button(&self) {
-        let bars = self.ns.titlebarAccessoryViewControllers();
-        assert!(bars.iter().any(|c| self.hide_button.isDescendantOf(&c.view())), "the button is in the title bar");
-        unsafe { self.hide_button.performClick(None) };
+        self.title.click_button();
     }
 
     #[cfg(feature = "drive")]
@@ -1464,8 +1442,8 @@ impl Window {
             "text_height": self.md.page().text_height(),
             "scroll": self.md.scroll_y(),
             "pdf": self.pdf.borrow().as_ref().map(|p| p.state()),
-            "memory_label": Some(self.memory.stringValue().to_string()).filter(|t| !t.is_empty()),
-            "is_memory_label_cut": self.memory.intrinsicContentSize().width > self.memory.frame().size.width,
+            "memory_label": self.title.memory(),
+            "title_bar": self.title.state(),
             "diagrams": self.md.drawings().state(),
             "formulas": self.md.drawings().formulas(),
             "references": self.md.references(self.folder().as_deref()),

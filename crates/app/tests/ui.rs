@@ -1846,6 +1846,31 @@ fn a_file_named_in_a_document_opens_at_its_line() {
 }
 
 #[test]
+fn the_sidebar_button_follows_the_name_of_the_folder() {
+    let endless = "a-folder-with-a-name-".repeat(8);
+    let folder = Folder::new(&[("ab/a.md", "a"), ("interview-notes/a.md", "a"), (&format!("{endless}/a.md"), "a")]);
+    let bar = |script: &str| folder.drive(&format!("resize 1000 700\n{script}\ncount-memory"))["title_bar"].clone();
+    let at = |bar: &Value, what: &str| bar[what].as_f64().unwrap_or_else(|| panic!("{what} in {bar}"));
+    let [none, short, usual] = ["wait 1", "folder ab", "folder ab\nfolder interview-notes"].map(bar);
+    for (bar, name) in [(&none, "Peekabyte"), (&short, "ab"), (&usual, "interview-notes")] {
+        assert_eq!((bar["name"].as_str(), &bar["is_cut"]), (Some(name), &false.into()));
+        // After the three buttons of the window, and with the same space each time.
+        assert!((70.0..95.0).contains(&at(bar, "name_left")), "{bar}");
+        assert!((2.0..10.0).contains(&(at(bar, "button_left") - at(bar, "name_right"))), "{bar}");
+        assert!((980.0..=1000.0).contains(&at(bar, "memory_right")), "{bar}");
+        let level: Vec<_> = bar["level"].as_array().unwrap().iter().map(|y| y.as_f64().unwrap()).collect();
+        assert!(level.iter().all(|y| (y - level[0]).abs() <= 1.0), "{bar}");
+    }
+    assert!(at(&usual, "button_left") > at(&short, "button_left") + 50.0, "{short} {usual}");
+    // A name that is too long gives way to the rest, and gets its room back.
+    let long = format!("folder {endless}");
+    let narrow = bar(&format!("{long}\nresize 400 400"));
+    assert!(narrow["is_cut"] == true && at(&narrow, "button_right") + 8.0 <= at(&narrow, "memory_left"), "{narrow}");
+    let wide = bar(&format!("{long}\nresize 400 400\nresize 1000 700"));
+    assert!(at(&wide, "button_right") > 800.0 && at(&wide, "button_right") + 8.0 <= at(&wide, "memory_left"), "{wide}");
+}
+
+#[test]
 fn the_window_shows_what_memory_it_takes() {
     let folder = Folder::new(&[("a.md", "text")]).remembering();
     let s = folder.drive("open a.md\ncount-memory");
@@ -1853,7 +1878,7 @@ fn the_window_shows_what_memory_it_takes() {
     let mb: f64 = label.strip_suffix(" MB").unwrap().parse().unwrap();
     // It changes from one moment to the next while macOS starts the app.
     assert!((5.0..400.0).contains(&mb), "{label}");
-    assert_eq!(s["is_memory_label_cut"], false);
+    assert_eq!(s["title_bar"]["is_memory_cut"], false);
     // It can be put away, also for the next session.
     assert_eq!(folder.drive("toggle-memory\ncount-memory\nwait 50")["memory_label"], Value::Null);
     assert_eq!(folder.drive("count-memory")["memory_label"], Value::Null);
